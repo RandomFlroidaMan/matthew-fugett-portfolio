@@ -67,8 +67,10 @@ Set TWILIO_ACCOUNT_SID to the owning account SID, TWILIO_NUMBER to the purchased
 US number in +1 format, and AEGIS_ACCESS_KEY to a new random 32-character
 password (24–128 printable ASCII characters, no spaces). Save these as secrets
 and redeploy. The production domain from VERCEL_PROJECT_PRODUCTION_URL must
-accept public Twilio webhooks. The default Twilio Sync service and Vercel
-Queues must be available. No changes to the existing Twilio routes are needed.
+accept public Twilio webhooks. Twilio Sync and Vercel Queues must
+be available. Authenticated unlock looks up the default Sync service by
+its SID. When there is no default it provisions an access-controlled AEGIS
+service on the first unlock and reuses it on later requests. No changes to the existing Twilio routes are needed.
 
 Open /chats/ with the access key. Check the last four digits. Test in 1 minute
 requests one paid call after confirmation. Say “I'm up” or press 1. Use Refresh

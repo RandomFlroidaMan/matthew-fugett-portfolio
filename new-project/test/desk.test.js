@@ -6,7 +6,7 @@ import { createServer } from 'node:http';
 import desk, { manage } from '../api/desk.js';
 import awake, { answer } from '../api/awake.js';
 import { capture, readCall } from '../lib/history.js';
-import { checkSettings, privateSettings, unseal } from '../lib/private.js';
+import { checkSettings, privateSettings, storage, unseal } from '../lib/private.js';
 import { arm, deliver, heardAwake, mornings } from '../lib/wake.js';
 import { authorizedInvite, ticket } from '../lib/voice.js';
 
@@ -173,4 +173,71 @@ test('diagnostics name missing or malformed settings without exposing any values
   assert.equal(privateSettings({ ...env, TWILIO_NUMBER: '(202) 555-0101' }).namespace, config.namespace);
   assert.equal(privateSettings({ ...env, TWILIO_NUMBER: '1 202-555-0101' }).from, config.from);
   assert.equal(privateSettings({ ...env, TWILIO_NUMBER: '2025550102' }), null);
+});
+
+test('fresh Sync account, authenticated unlock, service reuse, call request and acknowledgement', async t => {
+  const original = globalThis.fetch;
+  const services = [], docs = new Map(), calls = [];
+  const serviceSid = 'IS' + 'a'.repeat(32);
+  const callSid = 'CA' + 'b'.repeat(32);
+  t.mock.method(globalThis, 'fetch', async (url, opts) => {
+    assert.equal(opts.redirect, 'error');
+    assert.equal(opts.headers.Authorization, 'Basic ' + Buffer.from(config.sid + ':' + config.token).toString('base64'));
+    if (url.pathname === '/v1/Services') {
+      if (opts.method === 'get') return Response.json({ services, meta: { key: 'services' } });
+      assert.equal(opts.body.get('AclEnabled'), 'true');
+      const service = { sid: serviceSid, friendly_name: opts.body.get('FriendlyName'), acl_enabled: true };
+      services.push(service);
+      return Response.json(service, { status: 201 });
+    }
+    if (url.pathname.endsWith('/Calls.json')) {
+      calls.push(opts.body);
+      return Response.json({ sid: callSid }, { status: 201 });
+    }
+    assert(url.pathname.startsWith('/v1/Services/' + serviceSid + '/Documents'));
+    const name = opts.body?.get('UniqueName') || url.pathname.split('/').at(-1);
+    const doc = docs.get(name);
+    if (opts.method === 'get') {
+      return doc ? Response.json(doc) : Response.json({ code: 20404 }, { status: 404 });
+    }
+    if (doc) assert.equal(opts.headers['If-Match'], doc.revision);
+    const next = { revision: String(Number(doc?.revision || 0) + 1), data: JSON.parse(opts.body.get('Data')) };
+    docs.set(name, next);
+    return Response.json(next);
+  });
+  Object.assign(process.env, env);
+  const server = createServer(desk);
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => server.close());
+  const status = key => original('http://127.0.0.1:' + server.address().port + '/api/desk', {
+    method: 'POST', headers: { authorization: 'Bearer ' + key, 'content-type': 'application/json' },
+    body: JSON.stringify({ action: 'status' })
+  });
+  assert.equal((await status('wrong')).status, 401);
+  assert.equal(services.length, 0);
+  const result = await (await status(config.key)).json();
+  assert.deepEqual(result, { test: null, morning: null, suffix: '0102', saving: false });
+  const store = await storage(config);
+  const { queue, jobs } = fixture();
+  const alarm = await arm(queue, config, store, 'test', [now], now);
+  await deliver(config, () => storage(config), jobs[0].payload, now);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].get('To'), config.owner);
+  assert.match(calls[0].get('Twiml'), /Gather/);
+  const url = new URL(config.origin + '/api/awake?alarm=test&id=' + alarm.id + '&attempt=1');
+  await answer(config, store, url, { AccountSid: config.sid, From: config.from,
+    To: config.owner, CallSid: callSid, Digits: '1' });
+  assert.equal((await (await status(config.key)).json()).test.status, 'awake');
+  assert.equal(services.length, 1);
+});
+
+test('an existing default Sync service keeps its documents and never creates a new service', async t => {
+  const sid = 'IS' + 'd'.repeat(32);
+  t.mock.method(globalThis, 'fetch', async (url, opts) => {
+    assert.equal(opts.method, 'get');
+    if (url.pathname === '/v1/Services') return Response.json({ services: [{ sid, unique_name: 'default' }] });
+    assert(url.pathname.includes('/' + sid + '/Documents/'));
+    return Response.json({ code: 20404 }, { status: 404 });
+  });
+  assert.equal((await (await storage(config, true)).get('morning')).data, null);
 });

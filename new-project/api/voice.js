@@ -35,7 +35,7 @@ export default async function voice(req, res) {
     if (settings && fields.From === settings.owner && fields.To === settings.from &&
         fields.AccountSid === settings.sid) {
       try {
-        const consent = await storage(settings).get('consent');
+        const consent = await (await storage(settings)).get('consent');
         save = consent.data?.enabled === true;
       } catch {
         console.warn('History unavailable. Continuing without saving.');

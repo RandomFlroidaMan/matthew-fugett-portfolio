@@ -80,9 +80,39 @@ export function unseal(config, name, data) {
   return JSON.parse(Buffer.concat([decipher.update(bytes.subarray(28)), decipher.final()]));
 }
 
-export function storage(config) {
-  const client = twilio(config.sid, config.token, { timeout: 4500, autoRetry: false });
-  const service = client.sync.v1.services('default');
+// The app uses only Sync and Programmable Voice, both form-encoded APIs.
+// Use the server runtime's HTTPS transport and never forward credentials.
+const transport = {
+  async request({ uri, method, headers, params, data, username, password }) {
+    const url = new URL(uri);
+    if (!['https://sync.twilio.com', 'https://api.twilio.com'].includes(url.origin)) {
+      throw new Error('Unsupported Twilio origin');
+    }
+    for (const [name, value] of Object.entries(params || {})) url.searchParams.set(name, value);
+    const auth = Buffer.from(username + ':' + password).toString('base64');
+    const response = await fetch(url, {
+      method, headers: { ...headers, Authorization: 'Basic ' + auth },
+      body: data ? new URLSearchParams(data) : undefined,
+      redirect: 'error', cache: 'no-store', signal: AbortSignal.timeout(4500)
+    });
+    return { statusCode: response.status, body: await response.text(), headers: Object.fromEntries(response.headers) };
+  }
+};
+
+// Reuse the original default service by its real SID. If the account has no
+// default, only an authenticated dashboard login can initialize AEGIS storage.
+export async function storage(config, initialize = false) {
+  const client = twilio(config.sid, config.token, { httpClient: transport });
+  const services = client.sync.v1.services;
+  const label = 'AEGIS private ' + config.namespace;
+  const available = await services.list();
+  let selected = available.find(s => s.friendlyName === label && s.aclEnabled) ||
+    available.find(s => s.uniqueName === 'default');
+  if (!selected && initialize) {
+    selected = await services.create({ friendlyName: label, aclEnabled: true });
+  }
+  if (!/^IS[0-9a-f]{32}$/i.test(selected?.sid || '')) throw new Error('Sync unavailable');
+  const service = services(selected.sid);
   const name = key => config.namespace + '_' + key;
   const docs = service.documents;
   return {

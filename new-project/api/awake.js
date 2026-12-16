@@ -44,7 +44,7 @@ export default async function awake(req, res) {
     return res.writeHead(403).end();
   }
   try {
-    const xml = await answer(config, storage(config), url, fields);
+    const xml = await answer(config, await storage(config), url, fields);
     res.writeHead(200, { 'Content-Type': 'text/xml; charset=utf-8' });
     res.end(xml || '<Response><Hangup/></Response>');
   } catch {

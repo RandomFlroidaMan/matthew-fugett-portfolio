@@ -62,14 +62,31 @@ export default async function desk(req, res) {
   }
   const raw = await rawBody(req);
   if (!raw || raw.length > 2048) return send(400, {});
+  let stage = 'Reading the request';
   try {
-    const data = await manage(JSON.parse(raw), config, storage(config), new Queue());
+    const body = JSON.parse(raw);
+    let store, queue;
+    if (body.action !== 'preview') {
+      stage = 'Opening Twilio Sync';
+      store = await storage(config, body.action === 'status');
+    }
+    if (body.action === 'test' || body.action === 'morning') {
+      stage = 'Scheduling calls';
+      queue = new Queue();
+    } else {
+      stage = body.action === 'status' ? 'Reading Twilio Sync settings' : 'Updating the dashboard';
+    }
+    const data = await manage(body, config, store, queue);
     return send(200, data);
   } catch (error) {
     if (error instanceof RangeError) return send(400, { error: error.message });
-    if (error.code === 20003) {
+    if (Number(error.code) === 20003 || error.status === 401) {
       return send(502, { error: 'Twilio rejected the credentials. Check that TWILIO_ACCOUNT_SID and TWILIO_AUTH_TOKEN belong to the same live account.' });
     }
-    return send(502, { error: 'Could not confirm that action. Refresh to check the current status.' });
+    const code = Number(error.code) || Number(error.status);
+    const reason = Number.isSafeInteger(code) ? ' (code ' + code + ')' :
+      ['TimeoutError', 'AbortError'].includes(error.name) ? ' (timeout)' :
+      ['SyntaxError', 'TypeError'].includes(error.name) ? ' (unexpected response)' : '';
+    return send(502, { error: stage + ' failed' + reason + '. Refresh to check the current status.' });
   }
 }

@@ -112,6 +112,7 @@ export async function deliver(config, store, job, now = Date.now()) {
   const { kind, id, start, attempt, proof } = job || {};
   if (!['test', 'morning'].includes(kind) || typeof proof !== 'string' ||
       !matches(proof, sign(config, kind, id, start, attempt))) return;
+  if (typeof store === 'function') store = await store();
   const { data: alarm } = await store.get(kind);
   if (alarm?.id !== id || alarm.status === 'off' || attempt > alarm.count ||
       (start < alarm.start || !alarm.starts.includes(start))) return;

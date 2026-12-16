@@ -46,7 +46,6 @@ export async function readCall(store, config, id, remove = false) {
 // assistant has already spoken, so order by item creation, not arrival time.
 export function capture(control, config, store, duration = 285000) {
   const id = Date.now() + '_' + randomUUID().replaceAll('-', '');
-  const maps = store.service.syncMaps;
   const orders = new Map();
   const seen = new Set();
   const order = item => {
@@ -54,8 +53,10 @@ export function capture(control, config, store, duration = 285000) {
     return String(orders.get(item)).padStart(6, '0');
   };
   let partial = false;
-  const ready = maps.create({ uniqueName: store.name(id), ttl })
-    .then(async map => {
+  const ready = Promise.resolve(store)
+    .then(async store => {
+      const maps = store.service.syncMaps;
+      const map = await maps.create({ uniqueName: store.name(id), ttl });
       await index(store).create({ key: id, data: { version: 1 }, itemTtl: ttl });
       return maps(map.sid).syncMapItems;
     }).catch(() => { partial = true; });
