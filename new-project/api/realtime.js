@@ -1,0 +1,55 @@
+import OpenAI from 'openai';
+import { authorizedInvite, configuration, rawBody } from '../lib/voice.js';
+
+const session = {
+  type: 'realtime',
+  model: 'gpt-realtime',
+  audio: { output: { voice: 'marin' } },
+  max_output_tokens: 450,
+  instructions: [
+    'You are Aegis, a private AI assistant on a phone call. Introduce yourself briefly as an AI on the first turn.',
+    'Sound warm, confident and naturally conversational, with light humor. Pause for the caller.',
+    'Keep replies to one or two sentences unless asked for detail. Ask for clarification if audio is unclear.',
+    'You can help think, plan and draft during this conversation only. You have no external tools, calendar,',
+    'SMS, future reminders, previous call history, or emergency services. Never claim you took outside actions.',
+    'Do not request passwords, verification codes, or payment information.'
+  ].join(' ')
+};
+
+export default async function realtime(req, res) {
+  res.setHeader('Cache-Control', 'no-store');
+  if (req.method !== 'POST') return res.writeHead(405).end();
+  const config = configuration();
+  if (!config) return res.writeHead(503).end();
+  const raw = await rawBody(req);
+  if (raw === null) return res.writeHead(413).end();
+  const client = new OpenAI({
+    apiKey: config.apiKey, project: config.project, webhookSecret: config.webhookSecret,
+    maxRetries: 0, timeout: 6000, logLevel: 'off'
+  });
+  let event;
+  try {
+    event = await client.webhooks.unwrap(raw, req.headers);
+  } catch {
+    return res.writeHead(400).end();
+  }
+  if (event.type !== 'realtime.call.incoming') return res.writeHead(204).end();
+  const { call_id: id, sip_headers: headers } = event.data ?? {};
+  if (!id || !/^[A-Za-z0-9_-]{1,256}$/.test(id) || !Array.isArray(headers)) {
+    return res.writeHead(400).end();
+  }
+  // Provider retries may arrive after Twilio's dial timeout.
+  if (event.created_at < Date.now() / 1000 - 60) return res.writeHead(204).end();
+  try {
+    if (authorizedInvite(config, headers)) {
+      await client.realtime.calls.accept(id, session);
+    } else {
+      await client.realtime.calls.reject(id, { status_code: 403 });
+    }
+  } catch (err) {
+    // Keep IDs, event bodies, phone numbers and provider responses out of logs.
+    console.error('Realtime call setup failed', err.status ?? 'network');
+    if (err.status !== 404 && err.status !== 409) return res.writeHead(502).end();
+  }
+  res.writeHead(204).end();
+}

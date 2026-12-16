@@ -1,0 +1,11 @@
+{
+  "name": "aegis-voice",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=22" },
+  "scripts": { "test": "node --test" },
+  "dependencies": {
+    "openai": "7.75.0",
+    "twilio": "6.4.0"
+  }
+}

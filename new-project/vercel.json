@@ -1,1 +1,8 @@
-{"outputDirectory":"public","trailingSlash":true}
+{
+  "outputDirectory": "public",
+  "redirects": [
+    { "source": "/privacy", "destination": "/privacy/", "permanent": true },
+    { "source": "/terms", "destination": "/terms/", "permanent": true },
+    { "source": "/sms-consent", "destination": "/sms-consent/", "permanent": true }
+  ]
+}
