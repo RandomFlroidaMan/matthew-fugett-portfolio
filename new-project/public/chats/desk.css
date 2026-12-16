@@ -41,4 +41,11 @@ h2 { margin-right:auto; }
 #mail code { display:block; margin:.6rem 0; padding:.55rem; background:white; user-select:all; }
 #mail .letters button { width:100%; text-align:left; margin-top:.45rem; overflow-wrap:anywhere; }
 #mail .letters small { margin:.25rem 0 0; font-weight:400; }
-.letters div { white-space:pre-wrap; font-size:.9rem; max-height:24rem; overflow:auto; padding:.8rem; }
+.letters article { white-space:pre-wrap; font-size:.9rem; max-height:24rem; overflow:auto; padding:.8rem; }
+
+#mail ul { margin:.4rem 0; padding-left:1.1rem; font-size:.82rem; }
+#mail h4 { font-size:.94rem; margin:.8rem 0 .1rem; }
+#mail .filing { display:flex; flex-wrap:wrap; align-items:center; gap:.4rem; background:#f3f7f5; margin:.3rem 0; padding:.65rem; border:0; border-radius:.6rem; }
+#mail .filing button { width:auto; margin:0; text-align:center; }
+#mail .filing select { min-width:0; flex:1 1 11rem; }
+#fileResult { color:var(--accent); font-weight:600; margin-top:.4rem; }

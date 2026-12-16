@@ -1,10 +1,11 @@
 const boxes = ['microsoft', 'gmail'];
+const folders = { inbox: 'Inbox', review: 'Should Delete', bills: 'Bills Management' };
 const outcomes = {
   connected: 'Read access verified. Unlock to read your inbox.',
   expired: 'This sign-in expired or the connection changed. Start again from the dashboard.',
   denied: 'The provider did not approve access. Check account permissions or ask your administrator.',
   consent: 'The provider did not grant continuing access. Please reconnect.',
-  scope: 'Unexpected permissions. Use a dedicated app with only read-only mail access.',
+  scope: 'Unexpected permissions. Check setup and reconnect with only the requested permissions.',
   failed: 'Could not verify mailbox access. Check provider settings, credentials and permissions.'
 };
 
@@ -32,15 +33,23 @@ export function setupMail(getKey, task) {
     const label = box.querySelector('p');
     label.textContent = 'Checking setup…';
     try {
-      const { configured, linked, saved, redirect } = await request(name, 'status');
+      const { configured, linked, saved, redirect, filing } = await request(name, 'status');
       box.querySelector('code').textContent = redirect;
       box.querySelector('.connect').hidden = !configured;
-      box.querySelector('.connect').textContent = linked ? 'Reconnect' :
-        name === 'gmail' ? 'Connect Gmail' : 'Connect Microsoft 365';
+      if (name === 'gmail') {
+        $('enableFiling').hidden = !configured;
+        $('enableFiling').textContent = filing ? 'Reconnect filing' : 'Enable filing';
+        $('enableFiling').classList.toggle('primary', !filing);
+        for (const button of box.querySelectorAll('[data-folder]')) button.hidden = !filing;
+        box.querySelector('.connect').textContent = filing ? 'Switch to read-only' :
+          linked ? 'Reconnect read-only' : 'Connect read-only';
+        box.querySelector('.letters').replaceChildren();
+        $('fileResult').textContent = '';
+      } else box.querySelector('.connect').textContent = linked ? 'Reconnect' : 'Connect Microsoft 365';
       box.querySelector('.inbox').hidden = !linked;
       box.querySelector('.unlink').hidden = !saved;
       if (!linked) box.querySelector('.letters').replaceChildren();
-      label.textContent = linked ? 'Connected · Read only' :
+      label.textContent = filing ? 'Connected · Gmail filing enabled' : linked ? 'Connected · Read only' :
         !configured ? 'Add the Vercel settings below to enable sign-in.' :
         saved ? 'App settings changed. Please reconnect.' : 'Ready to sign in.';
     } catch (error) {
@@ -50,6 +59,46 @@ export function setupMail(getKey, task) {
 
   async function check() {
     await Promise.all(boxes.map(status));
+  }
+
+  $('enableFiling').onclick = task(async () => {
+    const { url } = await request('gmail', 'connect-filing');
+    location.assign(url);
+  });
+
+  function filingControls(message, folder, reload) {
+    const controls = document.createElement('section');
+    controls.className = 'filing';
+    const destination = document.createElement('select');
+    destination.setAttribute('aria-label', 'Destination');
+    for (const [value, label] of Object.entries(folders)) {
+      if (value !== folder) destination.add(new Option(label, value));
+    }
+    controls.append(destination);
+    for (const mode of ['move', 'label']) {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.textContent = mode === 'move' ? 'Move' : 'Add label only';
+      if (mode === 'label') {
+        destination.onchange = () => { button.hidden = destination.value === 'inbox'; };
+        destination.onchange();
+      }
+      button.onclick = task(async () => {
+        const target = destination.value;
+        const prompt = mode === 'move'
+          ? 'Move this message from “' + folders[folder] + '” to “' + folders[target] + '”?'
+          : 'Add “' + folders[target] + '” and keep this message in “' + folders[folder] + '”?';
+        if (!confirm(prompt + '\n\n' + (message.subject || '(No subject)').slice(0, 100) +
+          '\n\nAEGIS will create the label if needed. No mail will be deleted.')) return;
+        $('fileResult').textContent = '';
+        await request('gmail', 'file', { id: message.id, folder, destination: target, mode });
+        $('fileResult').textContent = (mode === 'move' ? 'Moved to ' : 'Added label ') + folders[target] + '.';
+        await reload(folder);
+        $('fileResult').scrollIntoView({ block: 'nearest' });
+      });
+      controls.append(button);
+    }
+    return controls;
   }
 
   for (const name of boxes) {
@@ -73,10 +122,16 @@ export function setupMail(getKey, task) {
       await status(name);
       $('mailResult').textContent = 'Disconnected from AEGIS.';
     });
-    box.querySelector('.inbox').onclick = task(async () => {
+    async function loadFolder(folder) {
       list.replaceChildren();
-      const { messages } = await request(name, 'inbox');
-      if (!messages.length) list.textContent = 'Your inbox is empty.';
+      const { messages } = await request(name, 'inbox', { folder });
+      const filing = name === 'gmail' && !box.querySelector('[data-folder]').hidden;
+      if (filing) {
+        const title = document.createElement('h4');
+        title.textContent = folders[folder] + ' · ' + messages.length + (messages.length === 1 ? ' message' : ' messages');
+        list.append(title);
+      }
+      if (!messages.length) list.append('No messages in ' + folders[folder] + '.');
       for (const message of messages) {
         const button = document.createElement('button');
         const info = document.createElement('small');
@@ -88,15 +143,22 @@ export function setupMail(getKey, task) {
         button.append(info);
         button.onclick = task(async () => {
           if (content.hidden) {
-            const { text } = await request(name, 'open', { id: message.id });
-            content.textContent = text;
+            const { text } = await request(name, 'open', { id: message.id, folder });
+            if (filing) content.append(filingControls(message, folder, loadFolder));
+            const body = document.createElement('article');
+            body.textContent = text;
+            content.append(body);
           } else content.replaceChildren();
           content.hidden = !content.hidden;
           button.setAttribute('aria-expanded', String(!content.hidden));
         });
         list.append(button, content);
       }
-    });
+    }
+    box.querySelector('.inbox').onclick = task(() => loadFolder('inbox'));
+    for (const button of box.querySelectorAll('[data-folder]')) {
+      button.onclick = task(() => loadFolder(button.dataset.folder));
+    }
   }
   $('mailCheck').onclick = task(check);
   return async () => {

@@ -7,6 +7,8 @@ import microsoft from '../api/microsoft.js';
 
 const origin = 'https://mail.example.org';
 const google = 'https://www.googleapis.com/auth/gmail.readonly';
+const filing = ['messages.readonly','messages.modify','labels.readonly','labels.create']
+  .map(name => 'https://www.googleapis.com/auth/gmail.' + name).join(' ');
 const env = {
   VERCEL_ENV: 'production', VERCEL_PROJECT_PRODUCTION_URL: 'mail.example.org',
   AEGIS_ACCESS_KEY: randomBytes(24).toString('hex'), TWILIO_ACCOUNT_SID: 'AC' + 'a'.repeat(32),
@@ -25,7 +27,7 @@ async function setup(t) {
   const local = globalThis.fetch;
   const api = 'http://127.0.0.1:' + server.address().port + '/api/';
   const docs = new Map(), calls = [], tokens = [];
-  const flags = {};
+  const flags = { labels: [{ type: 'user', id: 'Label_33', name: 'bills management' }], ids: ['INBOX', 'UNREAD', 'STARRED', 'Label_4'] };
   t.mock.method(globalThis, 'fetch', async (uri, opts) => {
     const url = new URL(uri);
     assert.equal(opts.redirect, 'error');
@@ -48,7 +50,7 @@ async function setup(t) {
       return Response.json({ access_token: 'test-access', refresh_token: 'test-refresh-' + tokens.length,
         token_type: 'Bearer', scope: flags.scope || (url.hostname === 'oauth2.googleapis.com' ? google : 'Mail.Read') });
     }
-    calls.push({ url, method: opts.method });
+    calls.push({ url, method: opts.method, body: opts.body && JSON.parse(opts.body) });
     assert.equal(opts.headers.Authorization, 'Bearer test-access');
     if (flags.denied) return Response.json({ error: 'private detail' }, { status: 403 });
     if (url.hostname === 'graph.microsoft.com') {
@@ -57,18 +59,30 @@ async function setup(t) {
         isRead: false, subject: 'Order', receivedDateTime: '2026-10-01T12:00Z' }] });
     }
     assert.equal(url.hostname, 'gmail.googleapis.com');
+    if (url.pathname.endsWith('/labels')) {
+      if (opts.method === 'GET') return Response.json({ labels: flags.labels });
+      const label = { name: JSON.parse(opts.body).name, id: 'Label_34', type: 'user' };
+      flags.labels.push(label);
+      return Response.json(label);
+    }
+    if (url.pathname.endsWith('/modify')) {
+      assert.equal(url.pathname, '/gmail/v1/users/me/messages/ab1/modify');
+      const { addLabelIds, removeLabelIds } = JSON.parse(opts.body);
+      flags.ids = [...new Set([...flags.ids, ...addLabelIds])].filter(id => !removeLabelIds.includes(id));
+      return Response.json({ id:'ab1', labelIds:flags.ids });
+    }
     if (url.pathname.endsWith('/messages')) return Response.json({ messages: [{ id: 'ab1' }] });
-    return Response.json({ id: 'ab1', labelIds: ['UNREAD', 'INBOX'], internalDate: '1700000000000',
+    return Response.json({ id: 'ab1', labelIds: flags.ids, internalDate: '1700000000000',
       payload: { mimeType: 'multipart/alternative', headers: [{ name: 'subject', value: 'Hello' }], parts: [
         { mimeType: 'text/html', body: { data: Buffer.from('<img src="https://example.org">').toString('base64url') } },
         { mimeType: 'text/plain', body: { data: Buffer.from('Personal note').toString('base64url') } },
         { mimeType: 'text/plain', filename: 'private', body: { data: Buffer.from('Attachment').toString('base64url') } }
       ] } });
   });
-  const post = (name, action, id, key = env.AEGIS_ACCESS_KEY) => local(api + name, {
-    method: 'POST', headers: { origin, authorization: 'Bearer ' + key }, body: JSON.stringify({ action, id }) });
-  async function begin(name) {
-    const res = await post(name, 'connect');
+  const post = (name, action, id, key = env.AEGIS_ACCESS_KEY, more = {}) => local(api + name, {
+    method: 'POST', headers: { origin, authorization: 'Bearer ' + key }, body: JSON.stringify({ action, id, ...more }) });
+  async function begin(name, action = 'connect') {
+    const res = await post(name, action);
     const cookie = res.headers.get('set-cookie');
     assert.match(cookie, /Secure; HttpOnly; SameSite=Lax; Path=\/; Max-Age=600/);
     const url = new URL((await res.json()).url);
@@ -151,4 +165,71 @@ test('disconnect clears one mailbox, invalidates an outstanding sign-in and leav
   assert.equal(tokens.length, 2);
   assert.equal((await (await post('gmail', 'status')).json()).saved, false);
   assert.equal((await post('microsoft', 'inbox')).ok, true);
+});
+
+
+test('filing is opt-in and cannot be enabled for Microsoft or through an expanded grant', async t => {
+  const { calls, flags, begin, post } = await setup(t);
+  assert.match(await (await begin('gmail')).done(), /connected$/);
+  assert.match(await (await begin('microsoft')).done(), /connected$/);
+  assert.equal((await post('microsoft', 'connect-filing')).ok, false);
+  for (const name of ['gmail', 'microsoft']) {
+    assert.equal((await post(name, 'file', 'ab1', undefined, { mode:'move', destination:'review' })).ok, false);
+  }
+  flags.scope = filing + ' https://www.googleapis.com/auth/gmail.send';
+  assert.match(await (await begin('gmail', 'connect-filing')).done(), /scope$/);
+  flags.scope = google;
+  assert.match(await (await begin('gmail', 'connect-filing')).done(), /scope$/);
+  const status = await (await post('gmail', 'status')).json();
+  assert.equal(status.linked, true);
+  assert.equal(status.filing, false);
+  assert(calls.every(c => c.method === 'GET'));
+});
+
+test('Gmail files a single message, preserves unrelated labels, and supports a return to Inbox', async t => {
+  const { begin, flags, post, calls } = await setup(t);
+  flags.scope = filing;
+  const auth = await begin('gmail', 'connect-filing');
+  assert.equal(auth.params.get('scope'), filing);
+  assert.match(await auth.done(), /connected$/);
+  assert.equal((await (await post('gmail','status')).json()).filing, true);
+  const file = (folder, destination, mode = 'move') => post('gmail','file','ab1',undefined,{folder,destination,mode});
+  assert.deepEqual((await (await post('gmail','inbox',undefined,undefined,{folder:'review'})).json()).messages, []);
+  assert.equal((await file('inbox','bills','label')).ok, true);
+  assert.deepEqual(flags.ids, ['INBOX','UNREAD','STARRED','Label_4','Label_33']);
+  assert.equal((await file('inbox','review')).ok, true);
+  const changes = calls.filter(c => c.method === 'POST');
+  assert.deepEqual(changes.map(c => c.url.pathname.split('/').at(-1)), ['modify','labels','modify']);
+  assert.deepEqual(changes[0].body, { addLabelIds:['Label_33'], removeLabelIds:[] });
+  assert.equal(changes[1].body.name, 'Should Delete');
+  assert.deepEqual(changes[2].body, { addLabelIds:['Label_34'], removeLabelIds:['INBOX'] });
+  assert.deepEqual(flags.ids, ['UNREAD','STARRED','Label_4','Label_33','Label_34']);
+  assert.equal((await file('inbox','review')).ok, false);
+  assert.equal((await post('gmail','open','ab1',undefined,{folder:'review'})).ok, true);
+  assert.equal((await file('review','bills')).ok, true);
+  assert.equal((await file('bills','inbox')).ok, true);
+  assert.deepEqual(flags.ids, ['UNREAD','STARRED','Label_4','INBOX']);
+  assert.equal(calls.filter(c => c.method === 'POST').length, 5);
+});
+
+test('Gmail rejects arbitrary labels, stale sources, unsafe messages and unexpected refresh scopes', async t => {
+  const { begin, flags, post, calls } = await setup(t);
+  flags.scope = filing;
+  assert.match(await (await begin('gmail','connect-filing')).done(), /connected$/);
+  const change = (destination, folder = 'inbox', mode = 'move', id = 'ab1') =>
+    post('gmail','file',id,undefined,{folder,destination,mode});
+  for (const dest of ['TRASH','SPAM','UNREAD','inbox','__proto__','Label_4','send']) {
+    assert.equal((await change(dest)).ok,false);
+  }
+  assert.equal((await change('review','bills')).ok,false);
+  assert.equal((await change('review','inbox','delete')).ok,false);
+  assert.equal((await change('review','inbox','move','../trash')).ok,false);
+  for (const bad of ['TRASH','SPAM','DRAFT']) {
+    flags.ids = ['INBOX',bad];
+    assert.equal((await change('review')).ok,false);
+  }
+  flags.ids = ['INBOX'];
+  flags.scope = filing + ' https://mail.google.com/';
+  assert.equal((await change('review')).ok,false);
+  assert(calls.every(c => c.method === 'GET'));
 });

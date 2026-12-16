@@ -1,5 +1,5 @@
 // Mail credentials are used only here. Mailbox requests have fixed origins,
-// GET-only methods and fixed resource paths. Never follow an email's URLs.
+// fixed resource paths and explicit label operations. Never follow an email's URLs.
 import { createHash, randomBytes } from 'node:crypto';
 import { matches, privateSettings, seal, storage, unseal } from './private.js';
 import { rawBody } from './voice.js';
@@ -8,6 +8,9 @@ const gmail = 'https://gmail.googleapis.com/gmail/v1/users/me';
 const inbox = 'https://graph.microsoft.com/v1.0/me/mailFolders/inbox/messages';
 const graph = 'https://graph.microsoft.com/';
 const googleScope = 'https://www.googleapis.com/auth/gmail.readonly';
+const filingScope = ['messages.readonly', 'messages.modify', 'labels.readonly', 'labels.create']
+  .map(s => 'https://www.googleapis.com/auth/gmail.' + s).join(' ');
+const folders = new Map([['inbox', 'Inbox'], ['review', 'Should Delete'], ['bills', 'Bills Management']]);
 const nonce = () => randomBytes(32).toString('base64url');
 const options = () => ({ cache: 'no-store', redirect: 'error', signal: AbortSignal.timeout(9000) });
 class MailError extends Error {}
@@ -37,7 +40,7 @@ function start(config, provider, revision, res) {
   const state = nonce();
   const verifier = nonce();
   const proof = seal(config, provider.cookie, {
-    verifier, state, revision, expires: Date.now() + 600000
+    verifier, state, revision, filing: provider.scope === filingScope, expires: Date.now() + 600000
   }).value;
   res.setHeader('Set-Cookie', cookie(provider, encodeURIComponent(proof), 600));
   const url = new URL(provider.auth);
@@ -68,9 +71,10 @@ async function exchange(provider, params) {
   // OAuth may omit scope when identical to the request. Reject expanded grants.
   const scopes = (tokens.scope ?? provider.scope).trim().split(/\s+/)
     .map(s => provider.google ? s : s.replace(/^https:\/\/graph\.microsoft\.com\//i, ''));
-  const read = provider.google ? googleScope : 'Mail.Read';
-  if (!scopes.includes(read) || scopes.some(s => s !== read && (provider.google || s !== 'offline_access'))) {
-    throw new MailError('Unexpected permissions. Use a dedicated app with only read-only mail access.');
+  const expected = provider.google ? provider.scope.split(' ') : ['Mail.Read'];
+  if (!expected.every(s => scopes.includes(s)) ||
+      scopes.some(s => !expected.includes(s) && (provider.google || s !== 'offline_access'))) {
+    throw new MailError('Unexpected permissions. Reconnect with only the requested permissions.');
   }
   return tokens;
 }
@@ -105,6 +109,8 @@ async function callback(config, provider, req, res) {
   const store = await storage(config);
   const prev = await store.get(provider.key);
   if (prev.revision !== session.revision) return 'expired';
+  const filing = provider.google && session.filing === true;
+  if (filing) provider.scope = filingScope;
   const tokens = await exchange(provider, {
     grant_type: 'authorization_code', code: params.get('code'),
     redirect_uri: provider.redirect, code_verifier: session.verifier
@@ -113,7 +119,7 @@ async function callback(config, provider, req, res) {
   // Prove mailbox access before replacing any working connection. Discard the result.
   await read(provider.google ? gmail + '/messages?labelIds=INBOX&maxResults=1&fields=messages(id)' :
     inbox + '?$select=id&$top=1', tokens.access_token);
-  await store.put(provider.key, { refresh: tokens.refresh_token, client: provider.id }, prev.revision);
+  await store.put(provider.key, { refresh: tokens.refresh_token, client: provider.id, filing }, prev.revision);
   return 'connected';
 }
 
@@ -132,7 +138,63 @@ function gmailRow(msg) {
     unread: msg.labelIds?.includes('UNREAD') };
 }
 
-async function listInbox(provider, access) {
+// Resolve only the two named user labels. Never pass a caller-supplied label ID to Google.
+async function labelMap(access) {
+  const ids = new Map([['inbox', 'INBOX']]);
+  const { labels } = await read(gmail + '/labels?fields=labels(id,name,type)', access);
+  for (const label of labels) {
+    if (label.type !== 'user' || !/^Label_\d+$/.test(label.id)) continue;
+    for (const [folder, name] of folders) {
+      if (folder !== 'inbox' && label.name.toLowerCase() === name.toLowerCase()) ids.set(folder, label.id);
+    }
+  }
+  return ids;
+}
+
+async function gmailWrite(path, access, body) {
+  const response = await fetch(gmail + path, {
+    ...options(), method: 'POST', headers: { Authorization: 'Bearer ' + access, 'Content-Type': 'application/json' },
+    body: JSON.stringify(body)
+  });
+  if (!response.ok) throw new MailError('Gmail did not confirm the change. Refresh the folder before trying again.');
+  return response.json();
+}
+
+function checkSource(msg, source) {
+  if (!source || !msg.labelIds?.includes(source) ||
+      msg.labelIds.some(label => ['SPAM', 'TRASH', 'DRAFT'].includes(label))) {
+    throw new MailError('This message is no longer available in that folder. Refresh and try again.');
+  }
+}
+
+async function fileMessage(access, id, folder, destination, mode) {
+  if (!folders.has(destination) || destination === folder || !['move', 'label'].includes(mode) ||
+      (mode === 'label' && destination === 'inbox')) throw new MailError('Choose a valid filing action.');
+  const ids = await labelMap(access);
+  const source = ids.get(folder);
+  const path = '/messages/' + encodeURIComponent(id);
+  const msg = await read(gmail + path + '?format=metadata&fields=id,labelIds', access);
+  checkSource(msg, source);
+  let target = ids.get(destination);
+  if (!target) {
+    const name = folders.get(destination);
+    const created = await gmailWrite('/labels', access, { name, labelListVisibility: 'labelShow', messageListVisibility: 'show' });
+    if (created.name !== name || created.type !== 'user' || !/^Label_\d+$/.test(created.id)) {
+      throw new MailError('Could not verify the new label. Refresh and try again.');
+    }
+    target = created.id;
+  }
+  const result = await gmailWrite(path + '/modify', access, {
+    addLabelIds: [target], removeLabelIds: mode === 'move' ? [source] : []
+  });
+  if (result.id !== id || !result.labelIds?.includes(target) ||
+      result.labelIds.includes(source) !== (mode === 'label')) {
+    throw new MailError('Could not confirm filing. Refresh the folder to check Gmail.');
+  }
+  return { filed: true };
+}
+
+async function listFolder(provider, access, folder) {
   if (!provider.google) {
     const { value } = await read(inbox +
       '?$select=id,from,subject,isRead,receivedDateTime&$top=10&$orderby=receivedDateTime%20desc', access);
@@ -141,7 +203,9 @@ async function listInbox(provider, access) {
       at: Date.parse(msg.receivedDateTime), unread: !msg.isRead
     }));
   }
-  const result = await read(gmail + '/messages?labelIds=INBOX&maxResults=10&fields=messages(id)', access);
+  const source = folder === 'inbox' ? 'INBOX' : (await labelMap(access)).get(folder);
+  if (!source) return [];
+  const result = await read(gmail + '/messages?labelIds=' + source + '&maxResults=10&fields=messages(id)', access);
   return Promise.all((result.messages || []).map(async ({ id }) => {
     const message = await read(gmail + '/messages/' + encodeURIComponent(id) +
       '?format=metadata&metadataHeaders=Subject&metadataHeaders=From', access);
@@ -149,12 +213,11 @@ async function listInbox(provider, access) {
   }));
 }
 
-async function openMessage(provider, access, id) {
-  if (typeof id !== 'string' || !/^[A-Za-z0-9_+=-]{1,1024}$/.test(id)) throw new MailError('Invalid message.');
+async function openMessage(provider, access, id, folder) {
   let text;
   if (provider.google) {
     const msg = await read(gmail + '/messages/' + encodeURIComponent(id) + '?format=full', access);
-    if (!msg.labelIds?.includes('INBOX')) throw new MailError('Message no longer in inbox.');
+    checkSource(msg, folder === 'inbox' ? 'INBOX' : (await labelMap(access)).get(folder));
     text = plain(msg.payload) || msg.snippet;
   } else {
     const msg = await read(inbox + '/' + encodeURIComponent(id) + '?$select=body,bodyPreview', access);
@@ -169,7 +232,8 @@ async function manage(config, provider, body, res) {
   const store = await storage(config);
   const { data, revision } = await store.get(provider.key);
   const linked = !!data?.refresh && configured && data.client === provider.id;
-  if (body.action === 'status') return { configured, linked, saved: !!data?.refresh, redirect: provider.redirect };
+  const filing = provider.google && linked && data.filing === true;
+  if (body.action === 'status') return { configured, linked, filing, saved: !!data?.refresh, redirect: provider.redirect };
   if (body.action === 'disconnect') {
     // Leave a revision marker to invalidate outstanding callbacks and refreshes.
     await store.put(provider.key, { disconnected: true }, revision);
@@ -177,13 +241,27 @@ async function manage(config, provider, body, res) {
   }
   if (!configured) throw new MailError('Complete provider setup in Vercel first.');
   if (body.action === 'connect') return start(config, provider, revision, res);
-  if (!linked || !['inbox', 'open'].includes(body.action)) throw new MailError('Connect your mailbox first.');
+  if (body.action === 'connect-filing' && provider.google) {
+    return start(config, { ...provider, scope: filingScope }, revision, res);
+  }
+  if (!linked || !['inbox', 'open', 'file'].includes(body.action)) throw new MailError('Connect your mailbox first.');
+  const folder = body.folder ?? 'inbox';
+  if (!folders.has(folder) || (!filing && (folder !== 'inbox' || body.action === 'file'))) {
+    throw new MailError('Enable Gmail filing first.');
+  }
+  if (body.action !== 'inbox' && (typeof body.id !== 'string' || !/^[A-Za-z0-9_+=-]{1,1024}$/.test(body.id))) {
+    throw new MailError('Invalid message.');
+  }
+  if (filing) provider.scope = filingScope;
   const tokens = await exchange(provider, { grant_type: 'refresh_token', refresh_token: data.refresh });
   if (tokens.refresh_token && tokens.refresh_token !== data.refresh) {
     await store.put(provider.key, { ...data, refresh: tokens.refresh_token }, revision);
   }
-  return body.action === 'inbox' ? { messages: await listInbox(provider, tokens.access_token) } :
-    openMessage(provider, tokens.access_token, body.id);
+  if (body.action === 'file') {
+    return fileMessage(tokens.access_token, body.id, folder, body.destination, body.mode);
+  }
+  return body.action === 'inbox' ? { messages: await listFolder(provider, tokens.access_token, folder) } :
+    openMessage(provider, tokens.access_token, body.id, folder);
 }
 
 export function mailHandler(name) {

@@ -44,8 +44,8 @@
   </form>
   <div id="desk" hidden>
     <section id="mail">
-      <div class="row"><h2>Read-only email</h2><button id="mailCheck">Check setup</button></div>
-      <small>Anyone with your AEGIS key can open both inboxes. Opening a message preserves its read status. Email stays out of calls, texts and AI chats.</small>
+      <div class="row"><h2>Email</h2><button id="mailCheck">Check setup</button></div>
+      <small>Anyone with your AEGIS key can open both inboxes. Microsoft 365 stays read-only. Gmail filing is optional. Opening a message preserves its read status. Email stays out of calls, texts and AI chats.</small>
       <p id="mailResult" role="status"></p>
       <div class="mailbox" id="microsoft">
         <h3>Microsoft 365</h3>
@@ -73,15 +73,29 @@
         <h3>Personal Gmail</h3>
         <p role="status">Check setup to see the connection status.</p>
         <div class="row">
-          <button class="primary connect" hidden>Connect Gmail</button>
-          <button class="inbox" hidden>Read inbox</button>
+          <button class="primary" id="enableFiling" hidden>Enable filing</button>
+          <button class="connect" hidden>Connect read-only</button>
           <button class="unlink" hidden>Disconnect</button>
         </div>
+        <small id="filingInfo">Filing lets you move individual messages or add labels. “Should Delete” is a review label. Nothing gets deleted.</small>
+        <div class="row">
+          <button class="primary inbox" hidden>Read inbox</button>
+          <button data-folder="review" hidden>Should Delete</button>
+          <button data-folder="bills" hidden>Bills Management</button>
+        </div>
+        <p role="status" id="fileResult"></p>
         <details>
           <summary>Gmail setup</summary>
           <ol>
             <li>In <a href="https://console.cloud.google.com/projectcreate" target="_blank" rel="noreferrer">Google Cloud</a>, create a project named AEGIS Mail. Select it and <a href="https://console.cloud.google.com/apis/library/gmail.googleapis.com" target="_blank" rel="noreferrer">enable the Gmail API</a>.</li>
-            <li>Open <a href="https://console.cloud.google.com/auth/overview" target="_blank" rel="noreferrer">Google Auth Platform</a>. Complete branding, select <strong>External</strong>, and add your personal Gmail account under <strong>Audience → Test users</strong>. In <strong>Data Access</strong> add only <b>https://www.googleapis.com/auth/gmail.readonly</b>.</li>
+            <li>Open <a href="https://console.cloud.google.com/auth/overview" target="_blank" rel="noreferrer">Google Auth Platform</a>. Complete branding, select <strong>External</strong>, and add your personal Gmail account under <strong>Audience → Test users</strong>. In <strong>Data Access</strong>, search for the four scopes below for filing. Remove unrelated access, including full Gmail access, sending and deletion, from this dedicated app.
+              <ul>
+                <li>gmail.messages.readonly</li>
+                <li>gmail.messages.modify</li>
+                <li>gmail.labels.readonly</li>
+                <li>gmail.labels.create</li>
+              </ul>
+              For the separate read-only option use <b>gmail.readonly</b>. To remove previously granted permissions, revoke AEGIS in <a href="https://myaccount.google.com/connections" target="_blank" rel="noreferrer">Google Account connections</a> before reconnecting.</li>
             <li>Under <strong>Clients → Create client</strong>, choose <strong>Web application</strong>. Paste the address below into <strong>Authorized redirect URIs</strong> and create the client.
               <code></code><button class="copyUri">Copy redirect URI</button>
             </li>
@@ -94,7 +108,7 @@
         <summary>Where to save the settings</summary>
         <p>Open the AEGIS project in <a href="https://vercel.com/dashboard" target="_blank" rel="noreferrer">Vercel</a>. Go to Settings → Environment Variables and select Production. Use Secret for each client secret. Save both sets and redeploy the latest production build once. Return here, refresh, unlock and select Check setup.</p>
       </details>
-      <small>These permissions allow reading all mail. AEGIS displays the latest 10 inbox messages and stores an encrypted sign-in grant in Twilio Sync for future access. AEGIS does not save email content. Select only accounts you are allowed to connect. <a href="/privacy/">Privacy</a></small>
+      <small>These permissions allow reading all mail. AEGIS displays the latest 10 messages in the selected folder and stores an encrypted sign-in grant in Twilio Sync for future access. AEGIS does not save email content. Select only accounts you are allowed to connect. <a href="/privacy/">Privacy</a></small>
     </section>
     <section>
       <div class="row"><h2>Wake-up calls</h2><button id="refresh">Refresh</button></div>
