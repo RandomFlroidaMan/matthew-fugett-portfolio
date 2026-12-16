@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { randomBytes } from 'node:crypto';
 import { createServer } from 'node:http';
+import { QueueClient } from '@vercel/queue';
 import desk, { manage } from '../api/desk.js';
 import awake, { answer } from '../api/awake.js';
 import { capture, readCall } from '../lib/history.js';
@@ -34,10 +35,10 @@ function fixture() {
     }
   };
   const queue = {
-    async sendBatch(topic, messages) {
+    async send(topic, payload, options) {
       assert.equal(topic, 'aegis-wake');
-      jobs.push(...messages);
-      return messages.map(() => ({ status: 'sent' }));
+      jobs.push({ payload, ...options });
+      return { messageId: String(jobs.length) };
     }
   };
   const run = i => deliver(config, store, jobs[i].payload, now + jobs[i].delaySeconds * 1000);
@@ -103,10 +104,10 @@ test('silence and voicemail never acknowledge, retries end after six, tests are 
   assert.match(await respond({ Digits: '2' }), /last call/);
 });
 
-test('failed batch, replaced schedule, tampered queue job, wrong suffix and late delivery cannot dial', async () => {
+test('queue failure, replaced schedule, tampered queue job, wrong suffix and late delivery cannot dial', async () => {
   const { queue, store, jobs, run, calls } = fixture();
   await assert.rejects(manage({ action: 'test', confirm: '0000' }, config, store, queue));
-  await assert.rejects(arm({ sendBatch: async () => [{ status: 'failed' }] }, config, store, 'test', [now], now));
+  await assert.rejects(arm({ async send() { throw new Error(); } }, config, store, 'test', [now], now));
   assert.equal((await store.get('test')).data, null);
   await arm(queue, config, store, 'morning', starts, now);
   await arm(queue, config, store, 'morning', starts, now);
@@ -114,6 +115,72 @@ test('failed batch, replaced schedule, tampered queue job, wrong suffix and late
   await deliver(config, store, { ...jobs[24].payload, attempt: 4 }, starts[0]);
   await deliver(config, store, jobs[24].payload, starts[0] + 70000);
   assert.equal(calls.length, 0);
+});
+
+test('immediate test bypasses the queue, checks consent, dials only once and leaves mornings alone', async () => {
+  const { queue, store, calls, jobs } = fixture();
+  await arm(queue, config, store, 'morning', starts, now);
+  const before = await store.get('morning');
+  const request = (confirm = '0102') => manage({ action: 'now', confirm, to: '+12025550999' },
+    config, store, undefined, now);
+  await assert.rejects(request('0000'), /destination/);
+  assert.equal(calls.length, 0);
+  const results = await Promise.allSettled([request(), request()]);
+  assert.equal(results.filter(r => r.value?.status === 'requested').length, 1);
+  assert.match(results.find(r => r.reason).reason.message, /two minutes/);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].to, config.owner);
+  assert.equal(calls[0].from, config.from);
+  assert.match(calls[0].twiml, /press one/);
+  assert.equal(jobs.length, 24);
+  const test = (await store.get('test')).data;
+  const url = new URL(config.origin + '/api/awake?alarm=test&id=' + test.id + '&attempt=1&round=1');
+  const fields = { AccountSid: config.sid, From: config.from, To: config.owner, CallSid: test.sid };
+  assert.match(await answer(config, store, url, fields), /press one/);
+  assert.match(await answer(config, store, url, { ...fields, Digits: '1' }), /test worked/);
+  assert.equal((await store.get('test')).data.status, 'awake');
+  assert.deepEqual(await store.get('morning'), before);
+  await manage({ action: 'test', confirm: '0102' }, config, store, queue, now);
+  await assert.rejects(request(), /scheduled/);
+});
+
+test('Twilio failures expose only a numeric error and never auto-redial', async () => {
+  const { store } = fixture();
+  let count = 0;
+  store.client.calls.create = async () => {
+    count++;
+    throw Object.assign(new Error(config.owner), { code: 21215 });
+  };
+  const request = () => manage({ action: 'now', confirm: '0102' }, config, store, null, now);
+  const result = await request();
+  assert.equal(result.status, 'failed');
+  assert.equal(result.failureCode, 21215);
+  assert(!JSON.stringify(result).includes(config.owner));
+  await assert.rejects(request(), /two minutes/);
+  assert.equal(count, 1);
+});
+
+test('real queue client publishes delayed JSON and reports denied requests without replacing a working alarm', async t => {
+  const { store, calls } = fixture();
+  const queue = new QueueClient({ region: 'iad1', deploymentId: 'dpl_example', token: 'fake' });
+  const sent = [];
+  t.mock.method(globalThis, 'fetch', async (url, opts) => {
+    sent.push({ url, headers: opts.headers, job: JSON.parse(Buffer.from(opts.body).toString()) });
+    if (sent.length === 3) return Response.json({ message: config.key }, { status: 403 });
+    return Response.json({ messageId: 'id-' + sent.length });
+  });
+  await arm(queue, config, store, 'test', [now + 60000], now);
+  assert.equal(sent[0].headers.get('Vqs-Delay-Seconds'), '60');
+  assert.equal(sent[0].headers.get('Vqs-Deployment-Id'), 'dpl_example');
+  assert.match(sent[0].url, /aegis-wake$/);
+  await deliver(config, store, sent[0].job, now + 60000);
+  assert.equal(calls.length, 1);
+  const original = await arm(fixture().queue, config, store, 'morning', starts, now);
+  await assert.rejects(arm(queue, config, store, 'morning', starts, now),
+    e => e.message.includes('denied queue access') && !e.message.includes(config.key));
+  assert.deepEqual((await store.get('morning')).data, original);
+  await deliver(config, store, sent[1].job, starts[0]);
+  assert.equal(calls.length, 1);
 });
 
 test('no unauthenticated control or unsigned acknowledgement, preview cannot dial', async t => {
@@ -209,18 +276,19 @@ test('fresh Sync account, authenticated unlock, service reuse, call request and 
   const server = createServer(desk);
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   t.after(() => server.close());
-  const status = key => original('http://127.0.0.1:' + server.address().port + '/api/desk', {
+  const status = (key, body = { action: 'status' }) => original('http://127.0.0.1:' + server.address().port + '/api/desk', {
     method: 'POST', headers: { authorization: 'Bearer ' + key, 'content-type': 'application/json' },
-    body: JSON.stringify({ action: 'status' })
+    body: JSON.stringify(body)
   });
   assert.equal((await status('wrong')).status, 401);
   assert.equal(services.length, 0);
   const result = await (await status(config.key)).json();
   assert.deepEqual(result, { test: null, morning: null, suffix: '0102', saving: false });
   const store = await storage(config);
-  const { queue, jobs } = fixture();
-  const alarm = await arm(queue, config, store, 'test', [now], now);
-  await deliver(config, () => storage(config), jobs[0].payload, now);
+  const call = { action: 'now', confirm: '0102' };
+  assert.equal((await status('wrong', call)).status, 401);
+  assert.equal((await (await status(config.key, call)).json()).status, 'requested');
+  const alarm = (await store.get('test')).data;
   assert.equal(calls.length, 1);
   assert.equal(calls[0].get('To'), config.owner);
   assert.match(calls[0].get('Twiml'), /Gather/);

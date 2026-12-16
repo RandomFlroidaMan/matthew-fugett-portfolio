@@ -67,14 +67,16 @@ Set TWILIO_ACCOUNT_SID to the owning account SID, TWILIO_NUMBER to the purchased
 US number in +1 format, and AEGIS_ACCESS_KEY to a new random 32-character
 password (24–128 printable ASCII characters, no spaces). Save these as secrets
 and redeploy. The production domain from VERCEL_PROJECT_PRODUCTION_URL must
-accept public Twilio webhooks. Twilio Sync and Vercel Queues must
-be available. Authenticated unlock looks up the default Sync service by
+accept public Twilio webhooks. Twilio Sync is required. Delayed calls also require Vercel Queues. Authenticated unlock looks up the default Sync service by
 its SID. When there is no default it provisions an access-controlled AEGIS
 service on the first unlock and reuses it on later requests. No changes to the existing Twilio routes are needed.
 
-Open /chats/ with the access key. Check the last four digits. Test in 1 minute
-requests one paid call after confirmation. Say “I'm up” or press 1. Use Refresh
-to verify “Awake confirmed”. If no call arrives, check Vercel queue delivery,
+Open /chats/ with the access key and check the last four digits. Choose
+“Call me now” and confirm one paid test to check Twilio directly. Say “I'm up”
+or press 1. Use Refresh to verify “Awake confirmed”. Then repeat with “Test in
+1 minute” to check the same Vercel queue and worker used for mornings. Each
+test calls once. Wait two minutes before repeating an immediate test.
+If no call arrives, check Vercel queue delivery for delayed calls, along with
 Twilio Sync and Twilio call logs before enabling a schedule. Keep a separate
 alarm. Voice calls, speech recognition, storage, queue and transcription usage
 may incur charges. Delivery and recognition are best effort.

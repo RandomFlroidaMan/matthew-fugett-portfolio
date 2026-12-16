@@ -60,8 +60,9 @@ export function wakePrompt(config, kind, id, attempt, second = false) {
     speechTimeout: '2', actionOnEmptyResult: true
   });
   const intro = kind === 'test' ? 'This is your wake-up test.' : 'Good morning. Time to get up.';
+  const instructions = kind === 'test' ? 'Say I’m up, or press one to confirm.' : 'Tell me when you’re awake.';
   gather.say({ voice }, second ? 'I missed that. Say I am up, or press one for awake. Press two if the pillow is winning.' :
-    'Hey, it’s Aegis, your AI assistant. ' + intro + ' ' + jokes[attempt - 1] + ' Tell me when you’re awake.');
+    'Hey, it’s Aegis, your AI assistant. ' + intro + ' ' + jokes[attempt - 1] + ' ' + instructions);
   xml.hangup();
   return xml.toString();
 }
@@ -78,6 +79,25 @@ function sign(config, kind, id, start, attempt) {
     .update(JSON.stringify([kind, id, start, attempt])).digest('hex');
 }
 
+// Queue errors may contain authentication or request data. Only surface known causes.
+export class SchedulingError extends Error {
+  constructor(error) {
+    const messages = new Map([
+      ['UnauthorizedError', 'Vercel Queues could not authenticate the deployment.'],
+      ['ForbiddenError', 'Vercel denied queue access for this deployment.'],
+      ['BadRequestError', 'Vercel Queues rejected a scheduling request.'],
+      ['ConsumerDiscoveryError', 'Vercel could not find the wake-up worker.'],
+      ['ConsumerRegistryNotConfiguredError', 'Vercel has no queue worker registry configured.'],
+      ['TooManyRequestsError', 'Vercel Queues is busy. Try again in a minute.'],
+      ['InternalServerError', 'Vercel Queues is temporarily unavailable.']
+    ]);
+    let reason = messages.get(error.name);
+    if (error.message?.startsWith('Failed to get OIDC token')) reason = 'Vercel did not supply a queue sign-in token (OIDC).';
+    if (error.message?.startsWith('No deployment ID')) reason = 'Vercel did not supply the deployment ID.';
+    super((reason || 'Could not reach Vercel Queues.') + ' Schedule unchanged. You can still use Call me now.');
+  }
+}
+
 async function schedule(queue, config, kind, alarm, now) {
   const { id, count, spacing } = alarm;
   const messages = alarm.starts.flatMap(start => Array.from({ length: count }, (_, i) => {
@@ -90,10 +110,35 @@ async function schedule(queue, config, kind, alarm, now) {
       delaySeconds, retentionSeconds: delaySeconds + 3600
     };
   }));
-  const results = await queue.sendBatch('aegis-wake', messages);
-  if (results.length !== messages.length || results.some(r => r.status === 'failed')) {
-    throw new Error('Schedule incomplete');
+  // Publish individual delayed messages. Limit concurrent requests and keep
+  // jobs inactive until the entire schedule has been accepted.
+  try {
+    for (let i = 0; i < messages.length; i += 4) {
+      await Promise.all(messages.slice(i, i + 4).map(({ payload, ...options }) =>
+        queue.send('aegis-wake', payload, options)));
+    }
+  } catch (error) {
+    throw new SchedulingError(error);
   }
+}
+
+function checkTest(current, now) {
+  if (current?.status === 'scheduled' && current.start + minute >= now) {
+    throw new RangeError('A test is scheduled. Cancel it first or wait for the call.');
+  }
+  if (current?.attempt && now < (current.claimedAt ?? current.start) + 2 * minute) {
+    throw new RangeError('A test was just requested. Wait two minutes between tests, then refresh.');
+  }
+}
+
+export async function callNow(config, store, now = Date.now()) {
+  // The one-off path needs no queue. Claim the same test slot as delayed tests.
+  const claimed = await change(store, 'test', current => {
+    checkTest(current, now);
+    return { id: randomUUID(), starts: [now], start: now, count: 1, spacing: 5,
+      attempt: 1, claimedAt: now, status: 'dialing', sid: null };
+  });
+  return requestCall(config, store, 'test', claimed);
 }
 
 export async function arm(queue, config, store, kind, starts, now = Date.now()) {
@@ -102,7 +147,8 @@ export async function arm(queue, config, store, kind, starts, now = Date.now()) 
     spacing: 5, status: 'scheduled', attempt: 0
   };
   // Commit only after every attempt is accepted. Orphan messages cannot dial.
-  const { revision } = await store.get(kind);
+  const { revision, data } = await store.get(kind);
+  if (kind === 'test' && data?.status !== 'awake') checkTest(data, now);
   await schedule(queue, config, kind, alarm, now);
   await store.put(kind, alarm, revision);
   return alarm;
@@ -125,25 +171,30 @@ export async function deliver(config, store, job, now = Date.now()) {
       current = { ...current, start, attempt: 0, status: 'scheduled' };
     }
     if (current.start !== start || current.status === 'awake' || current.attempt >= attempt) return;
-    return { ...current, attempt, sid: null,
+    return { ...current, attempt, claimedAt: now, sid: null, failureCode: null,
       status: now > due + minute ? 'missed' : 'dialing' };
   });
   if (claimed?.status !== 'dialing') return;
+  return requestCall(config, store, kind, claimed);
+}
+
+async function requestCall(config, store, kind, { id, start, attempt }) {
   const stillCurrent = current => current?.id === id && current.start === start &&
     current.status === 'dialing' && current.attempt === attempt;
   if (!stillCurrent((await store.get(kind)).data)) return;
   // Claim before creating the paid call. Never blindly retry a network timeout
   // that may have placed a call. The next distinct attempt remains scheduled.
-  let sid;
+  let sid, failureCode = null;
   try {
     const call = await store.client.calls.create({
       from: config.from, to: config.owner, timeout: 30, timeLimit: 75,
       twiml: wakePrompt(config, kind, id, attempt)
     });
     sid = call.sid;
-  } catch {
-    console.warn('Wake-up call request failed or timed out.');
+  } catch (error) {
+    if (/^\d{5}$/.test(String(error.code))) failureCode = Number(error.code);
+    console.warn('Wake-up call request failed or timed out.', failureCode);
   }
-  await change(store, kind, current => stillCurrent(current) &&
-    { ...current, sid: sid || null, status: sid ? 'requested' : 'failed' });
+  return change(store, kind, current => stillCurrent(current) &&
+    { ...current, sid: sid || null, failureCode, status: sid ? 'requested' : 'failed' });
 }

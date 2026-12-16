@@ -46,11 +46,13 @@
     <section>
       <div class="row"><h2>Wake-up calls</h2><button id="refresh">Refresh</button></div>
       <p id="phone"></p>
-      <div class="status"><strong id="state"></strong><p id="testState"></p></div>
+      <div class="status"><strong id="state"></strong><p id="testState" role="status"></p></div>
       <div class="row">
+        <button id="now" class="primary">Call me now</button>
         <button id="test">Test in 1 minute</button><button id="stopTest" hidden>Cancel test</button>
         <button id="stop" hidden>Stop all mornings</button>
       </div>
+      <small>Each test calls once. Use the one-minute test to check scheduling. Neither test changes your morning alarm.</small>
       <label for="time">Tampa time</label>
       <div class="row">
         <input id="time" type="time" value="05:00" required>
@@ -61,7 +63,7 @@
       </div>
       <p id="preview"></p>
       <button id="arm" class="primary">Schedule calls</button>
-      <p>Say “I’m up” or press 1 to stop for the morning. Press 2 for five more minutes. Six attempts max, five minutes apart. The test calls once.</p>
+      <p>Say “I’m up” or press 1 to stop for the morning. Press 2 for five more minutes. Six attempts max, five minutes apart.</p>
       <small>Twilio call and speech charges apply. Calls can fail or arrive late. Keep a separate alarm.</small>
     </section>
     <section>

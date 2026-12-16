@@ -49,8 +49,14 @@ function describe(alarm, name) {
   if (!alarm || alarm.status === 'off') return name + ' off';
   const last = {
     scheduled: 'Scheduled', requested: 'Call requested', dialing: 'Requesting call',
-    awake: 'Awake confirmed', missed: 'Delivery late, skipped', failed: 'Call request failed or timed out'
+    awake: 'Awake confirmed', missed: 'Delivery late, skipped', failed: alarm.failureCode
+      ? 'Twilio rejected the call (code ' + alarm.failureCode + ')'
+      : 'Could not confirm the call. Check Twilio call logs before retrying.'
   }[alarm.status];
+  if (name === 'Test' && alarm.status !== 'scheduled') {
+    return 'Test · ' + last + ' · ' + date(alarm.start) +
+      (alarm.status === 'requested' ? '. Say “I’m up” or press 1, then refresh.' : '');
+  }
   const next = alarm.starts.flatMap(ms => Array.from({ length: name === 'Test' ? 1 : 6 }, (_, i) =>
     (ms === alarm.start && (alarm.status === 'awake' || i < alarm.attempt)) || ms < alarm.start
       ? 0 : ms + i * 300000)).find(ms => ms > Date.now());
@@ -64,18 +70,26 @@ async function refresh() {
   $('state').textContent = describe(state.morning, 'Alarm');
   $('testState').textContent = describe(state.test, 'Test');
   $('stop').hidden = !state.morning || state.morning.status === 'off';
-  $('stopTest').hidden = !state.test || state.test.status === 'off';
+  $('stopTest').hidden = state.test?.status !== 'scheduled';
   $('saving').textContent = state.saving ? 'Saving future calls' : 'Saving is off';
   $('toggle').textContent = state.saving ? 'Stop saving calls' : 'Save my future calls';
 }
 
-async function place(test) {
-  if (!test && !starts) return preview();
-  const plan = test ? 'One test call in a minute.' :
+async function place(action) {
+  if (action === 'morning' && !starts) return preview();
+  const plan = action === 'now' ? 'Place one wake-up test call now?' :
+    action === 'test' ? 'Place one test call in a minute?' :
     'Replace the morning schedule with up to six calls per day on these dates?\n' + starts.map(date).join('\n');
   if (!confirm(plan + '\n\nI agree to automated calls to my phone ending in ' +
       state.suffix + '. Twilio charges apply.')) return;
-  await api(test ? 'test' : 'morning', { ...schedule(), starts, confirm: state.suffix });
+  const options = action === 'morning' ? { ...schedule(), starts } : {};
+  if (action === 'now') $('testState').textContent = 'Requesting one call from Twilio…';
+  try {
+    await api(action, { ...options, confirm: state.suffix });
+  } catch (error) {
+    if (action === 'now') $('testState').textContent = 'Refresh to check test status before retrying.';
+    throw error;
+  }
   await refresh();
   $('state').scrollIntoView({ block: 'center' });
 }
@@ -117,8 +131,9 @@ $('login').onsubmit = task(async () => {
 });
 $('lock').onclick = () => location.reload();
 $('time').onchange = $('series').onchange = task(preview);
-$('test').onclick = task(() => place(true));
-$('arm').onclick = task(() => place(false));
+$('now').onclick = task(() => place('now'));
+$('test').onclick = task(() => place('test'));
+$('arm').onclick = task(() => place('morning'));
 $('refresh').onclick = task(refresh);
 for (const [id, kind] of [['stop', 'morning'], ['stopTest', 'test']]) {
   $(id).onclick = task(async () => {
