@@ -29,11 +29,9 @@ export default async function voice(req, res) {
       !config.callers.includes(fields.From)) {
     response.reject({ reason: 'rejected' });
   } else {
-    // OpenAI's automatic turn detection starts with the caller's first turn.
-    response.say('Connecting to Aegis, your AI assistant. After the ringing stops, say hello.');
     const sip = 'sip:' + config.project + '@sip.api.openai.com;transport=tls' +
       '?X-Aegis=' + ticket(config, fields.CallSid);
-    response.dial({ timeLimit: 300, timeout: 20 }).sip(sip);
+    response.dial({ answerOnBridge: true, timeLimit: 300, timeout: 20 }).sip(sip);
     response.hangup();
   }
   res.writeHead(200, { 'Content-Type': 'text/xml; charset=utf-8' });

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { createHmac, randomBytes } from 'node:crypto';
 import { createServer } from 'node:http';
 import twilio from 'twilio';
+import { WebSocketServer } from 'ws';
 import voice from '../api/voice.js';
 import realtime from '../api/realtime.js';
 import { configuration, ticket } from '../lib/voice.js';
@@ -21,24 +22,42 @@ const server = createServer((req, res) => {
   return (req.url === '/api/voice' ? voice : realtime)(req, res);
 });
 
+const control = new WebSocketServer({ server });
+const greetings = [];
+let greetingEvent;
+let acceptStatus;
+control.on('connection', (socket, req) => {
+  socket.on('message', raw => {
+    greetings.push({ url: req.url, event: JSON.parse(raw), endpoint: outbound.at(-1)?.url });
+    socket.send(JSON.stringify(greetingEvent));
+  });
+});
+
 const request = globalThis.fetch;
 const outbound = [];
 let base;
 before(async () => {
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   base = 'http://127.0.0.1:' + server.address().port;
+  // Route the SDK's sideband WebSocket to the loopback server. The HTTP
+  // requests below are intercepted before they reach the network.
+  settings.OPENAI_BASE_URL = base.replace('http:', 'ws:') + '/v1';
   // Keep the SDK's real request generation and signature checks, mock only its network.
   globalThis.fetch = async (url, init) => {
     outbound.push({ url: String(url), data: JSON.parse(init.body), method: init.method });
-    return new Response(null, { status: 200 });
+    return new Response(null, { status: acceptStatus });
   };
 });
 beforeEach(() => {
   Object.assign(process.env, settings);
   outbound.length = 0;
+  greetings.length = 0;
+  greetingEvent = { type: 'response.created' };
+  acceptStatus = 200;
 });
 after(() => {
   globalThis.fetch = request;
+  control.close();
   server.close();
 });
 
@@ -91,6 +110,8 @@ test('signed caller connects to Realtime through the SIP header', async () => {
   const response = await twilioCall();
   assert.equal(response.status, 200);
   const xml = await response.text();
+  assert.doesNotMatch(xml, /<Say|<Play|<Pause/);
+  assert.match(xml, /<Response><Dial [^>]*answerOnBridge="true"/);
   assert.match(xml, /timeLimit="300"/);
   assert.match(xml, /sip:proj_test@sip\.api\.openai\.com;transport=tls/);
   for (const value of [caller, settings.TWILIO_AUTH_TOKEN, settings.OPENAI_API_KEY]) {
@@ -101,9 +122,35 @@ test('signed caller connects to Realtime through the SIP header', async () => {
   assert.equal(outbound.length, 1);
   const call = outbound[0];
   assert.equal(call.method, 'POST');
-  assert.equal(call.url, 'https://api.openai.com/v1/realtime/calls/rtc_test/accept');
+  assert.equal(call.url, settings.OPENAI_BASE_URL + '/realtime/calls/rtc_test/accept');
   assert.equal(call.data.type, 'realtime');
   assert.equal(call.data.audio.output.voice, 'marin');
+  assert.equal(greetings.length, 1);
+  const { url, event, endpoint } = greetings[0];
+  assert.equal(endpoint, call.url);
+  assert.equal(url, '/v1/realtime?call_id=rtc_test');
+  assert.equal(event.type, 'response.create');
+  assert.deepEqual(event.response.output_modalities, ['audio']);
+  assert.match(event.response.instructions, /Aegis, your AI assistant/);
+});
+
+test('a failed greeting leaves the accepted call available for speech', async t => {
+  const warning = t.mock.method(console, 'warn', () => {});
+  greetingEvent = { type: 'error', error: { message: 'simulated failure' } };
+  const response = await incoming([{ name: 'X-Aegis', value: ticket(configuration(), sid) }]);
+  assert.equal(response.status, 204);
+  assert.equal(warning.mock.callCount(), 1);
+  assert.equal(greetings.length, 1);
+  assert.equal(outbound.length, 1);
+  assert.match(outbound[0].url, /rtc_test\/accept$/);
+});
+
+test('a redelivered event for an already accepted call does not greet twice', async t => {
+  t.mock.method(console, 'error', () => {});
+  acceptStatus = 409;
+  const response = await incoming([{ name: 'X-Aegis', value: ticket(configuration(), sid) }]);
+  assert.equal(response.status, 204);
+  assert.equal(greetings.length, 0);
 });
 
 test('modified, stale and unrelated webhooks cannot trigger a call', async () => {
@@ -124,4 +171,5 @@ test('direct, expired, duplicate and forged SIP proofs are rejected', async () =
     assert.equal(outbound.at(-1).data.status_code, 403);
   }
   assert.equal(outbound.length, 4);
+  assert.equal(greetings.length, 0);
 });

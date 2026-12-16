@@ -1,4 +1,5 @@
 import OpenAI from 'openai';
+import { greetCaller } from '../lib/greeting.js';
 import { authorizedInvite, configuration, rawBody } from '../lib/voice.js';
 
 const session = {
@@ -7,7 +8,7 @@ const session = {
   audio: { output: { voice: 'marin' } },
   max_output_tokens: 450,
   instructions: [
-    'You are Aegis, a private AI assistant on a phone call. Introduce yourself briefly as an AI on the first turn.',
+    'You are Aegis, a private AI assistant on a phone call. If you have not yet greeted the caller, introduce yourself briefly as an AI. Never repeat the introduction.',
     'Sound warm, confident and naturally conversational, with light humor. Pause for the caller.',
     'Keep replies to one or two sentences unless asked for detail. Ask for clarification if audio is unclear.',
     'You can help think, plan and draft during this conversation only. You have no external tools, calendar,',
@@ -43,6 +44,12 @@ export default async function realtime(req, res) {
   try {
     if (authorizedInvite(config, headers)) {
       await client.realtime.calls.accept(id, session);
+      try {
+        await greetCaller(client, id);
+      } catch {
+        // A greeting failure must never cause a second acceptance or hang up.
+        console.warn('Voice greeting unavailable. Caller can still speak first.');
+      }
     } else {
       await client.realtime.calls.reject(id, { status_code: 403 });
     }

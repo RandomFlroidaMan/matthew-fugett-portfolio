@@ -1,7 +1,8 @@
 # AEGIS incoming calls
 
-This is a short conversational call test. The caller speaks first. Twilio plays
-a brief prompt and dials OpenAI over SIP. The Vercel functions authorize the call.
+This is a short conversational call test. Twilio rings until OpenAI answers over SIP.
+After authorization and acceptance, a short-lived control connection asks the
+live voice to greet the caller first.
 Audio flows between providers, so no long-running Vercel connection is needed.
 The app does not record calls or save transcripts. The providers process the
 call and may retain data under their own policies.
@@ -36,8 +37,8 @@ query strings. Leave the SMS settings alone.
 4. In Twilio's US1 voice configuration, set the primary handler for incoming
    calls to **Use Webhooks**, POST to `https://YOUR-DOMAIN/api/voice`. Save.
    Use the exact production URL. Both providers need access without a browser login.
-5. Call from an allowed number. Wait for the prompt and ringing to end, then
-   say “Hello, give me two ideas for breakfast.” Ask a follow-up to verify
+5. Call from an allowed number. Wait silently for ringing to stop and
+   Aegis to greet you. Ask “Give me two ideas for breakfast.” Ask a follow-up to verify
    two-way audio and context. Hang up when finished. Calls incur Twilio and
    OpenAI charges. The SIP leg is capped at five minutes per call. Total usage
    is not capped. Leave the previous TwiML Bin available as a rollback.
@@ -46,9 +47,11 @@ query strings. Leave the SMS settings alone.
 
 - Switch the primary handler back to **Use TwiML Bins** and select
   **AEGIS - Incoming Voice** to restore the test greeting.
-- If there is no prompt, check Twilio call logs, the exact HTTPS URL, the
+- If you hear silence after pickup, say “Hello.” If Aegis responds, check
+  Vercel logs for a greeting failure. Caller turn detection works independently.
+- If the call never connects, check Twilio call logs, the exact HTTPS URL, the
   account token, and the incoming caller number. Withheld numbers are rejected.
-- If the call ends after the prompt, check the SIP leg in Twilio's call logs,
+- If the call ends during setup, check the SIP leg in Twilio's call logs,
   OpenAI webhook deliveries, and Vercel function logs. A 400 on the OpenAI
   webhook suggests a signature issue. A 502 means the Realtime call request
   failed. Confirm the project, permissions, model access and billing.
