@@ -1,6 +1,7 @@
 import { Queue } from '@vercel/queue';
 import { change, matches, checkSettings, storage } from '../lib/private.js';
 import { listCalls, prepareHistory, readCall } from '../lib/history.js';
+import { texting } from '../lib/texting.js';
 import { arm, mornings } from '../lib/wake.js';
 import { rawBody } from '../lib/voice.js';
 
@@ -41,6 +42,11 @@ export async function manage(body, config, store, queue, now = Date.now()) {
       if (body.enabled) await prepareHistory(store);
       await change(store, 'consent', () => ({ enabled: body.enabled, at: now }));
       return {};
+    case 'sms-check':
+    case 'sms-connect':
+    case 'sms-enable':
+    case 'sms-off':
+      return texting(body, config, store);
     case 'list':
       return { calls: await listCalls(store) };
     case 'open':
@@ -76,6 +82,7 @@ export default async function desk(req, res) {
     } else {
       stage = body.action === 'status' ? 'Reading Twilio Sync settings' : 'Updating the dashboard';
     }
+    if (body.action?.startsWith('sms-')) stage = 'Twilio messaging setup';
     const data = await manage(body, config, store, queue);
     return send(200, data);
   } catch (error) {

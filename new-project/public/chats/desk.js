@@ -145,3 +145,25 @@ $('delete').onclick = task(async () => {
   $('turns').replaceChildren();
   await history();
 });
+
+let lineSuffix;
+async function sms(action, options) {
+  const result = await api(action, options);
+  lineSuffix = result.suffix;
+  $('smsState').textContent = result.message;
+  $('connectSms').hidden = !result.connect;
+  $('enrollSms').hidden = !result.ready || result.enabled;
+  $('stopSms').hidden = !result.enabled;
+}
+$('checkSms').onclick = task(() => sms('sms-check'));
+$('connectSms').onclick = task(async () => {
+  if (confirm('Connect incoming SMS on your Twilio line ending in ' + lineSuffix +
+    ' to AEGIS? Voice settings stay unchanged.')) await sms('sms-connect', { confirm: lineSuffix });
+});
+$('enableSms').onclick = task(async () => {
+  if (confirm('Record my verbal consent and send a confirmation text to my cell ending in ' +
+    state.suffix + '? Twilio and carrier charges may apply.')) {
+    await sms('sms-enable', { confirm: state.suffix, verbalYes: true });
+  }
+});
+$('stopSms').onclick = task(() => sms('sms-off'));

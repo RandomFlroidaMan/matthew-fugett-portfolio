@@ -80,12 +80,12 @@ export function unseal(config, name, data) {
   return JSON.parse(Buffer.concat([decipher.update(bytes.subarray(28)), decipher.final()]));
 }
 
-// The app uses only Sync and Programmable Voice, both form-encoded APIs.
+// Sync, Messaging and Programmable Voice accept form-encoded requests.
 // Use the server runtime's HTTPS transport and never forward credentials.
 const transport = {
   async request({ uri, method, headers, params, data, username, password }) {
     const url = new URL(uri);
-    if (!['https://sync.twilio.com', 'https://api.twilio.com'].includes(url.origin)) {
+    if (!['https://sync.twilio.com', 'https://api.twilio.com', 'https://messaging.twilio.com'].includes(url.origin)) {
       throw new Error('Unsupported Twilio origin');
     }
     for (const [name, value] of Object.entries(params || {})) url.searchParams.set(name, value);

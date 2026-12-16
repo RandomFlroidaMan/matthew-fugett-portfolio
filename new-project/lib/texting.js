@@ -1,0 +1,117 @@
+import { createHmac } from 'node:crypto';
+import { change } from './private.js';
+
+const confirmation = 'You are subscribed to AEGIS messages. Message frequency varies. Message and data rates may apply. Reply HELP for help or STOP to unsubscribe.';
+
+// Check the actual sender pool. Campaign approval alone cannot establish
+// whether this particular phone number is linked or receives inbound texts.
+export async function inspectLine(client, config) {
+  const [line] = await client.incomingPhoneNumbers.list({ phoneNumber: config.from, limit: 1 });
+  if (!line || line.phoneNumber !== config.from || !(line.capabilities?.sms ?? line.capabilities?.SMS)) {
+    return { message: 'Check that TWILIO_NUMBER is an SMS-capable number on this Twilio account.' };
+  }
+  const services = await client.messaging.v1.services.list();
+  for (const service of services) {
+    const context = client.messaging.v1.services(service.sid);
+    try {
+      const linked = await context.phoneNumbers(line.sid).fetch();
+      if (linked.phoneNumber !== config.from) continue;
+    } catch (error) {
+      if (error.status === 404) continue;
+      throw error;
+    }
+    const campaigns = await context.usAppToPerson.list();
+    const approved = campaigns.some(c => !c.mock &&
+      ['VERIFIED', 'APPROVED', 'REGISTERED'].includes(c.campaignStatus?.toUpperCase()));
+    if (!approved) return { message: 'Number linked. Twilio has not returned a verified live campaign on its Messaging Service yet.' };
+
+    const webhook = config.origin + '/api/sms';
+    const perNumber = service.useInboundWebhookOnNumber === true;
+    const url = perNumber ? line.smsUrl : service.inboundRequestUrl;
+    const method = perNumber ? line.smsMethod : service.inboundMethod;
+    if (perNumber && line.smsApplicationSid) {
+      return { message: 'Campaign verified. A TwiML application already controls this number’s messaging. No routing changes made.' };
+    }
+    if (url === webhook && method === 'POST') {
+      return { message: 'Campaign verified. Your number is linked and routes texts to AEGIS.', service: service.sid, ready: true };
+    }
+    if (perNumber && (!url || /^https?:\/\/demo\.twilio\.com\/welcome\/sms\/?$/.test(url))) {
+      return { message: 'Campaign verified. Your number is linked. Connect incoming SMS to AEGIS to continue.',
+        connect: true, line: line.sid };
+    }
+    const where = perNumber ? 'phone number' : 'Messaging Service';
+    return { message: 'Campaign verified. Review the ' + where + ' incoming SMS settings in Twilio. AEGIS needs POST to ' + webhook + '. No routing changes made.' };
+  }
+  return { message: 'Your number is not in a Messaging Service sender pool. Add it to the service in the approval email.' };
+}
+
+export async function texting(body, config, store) {
+  if (body.action === 'sms-off') {
+    await change(store, 'texts', old => old && { ...old, enabled: false, stopped: Date.now() });
+    return { message: 'AEGIS replies are off.' };
+  }
+  const line = await inspectLine(store.client, config);
+  if (body.action === 'sms-connect' && line.connect && body.confirm === config.from.slice(-4)) {
+    await store.client.incomingPhoneNumbers(line.line).update({
+      smsUrl: config.origin + '/api/sms', smsMethod: 'POST'
+    });
+    return { message: 'Incoming SMS settings saved. Check texting again to verify.' };
+  }
+  if (!line.ready) return { message: line.message, connect: !!line.connect, suffix: config.from.slice(-4) };
+  const { data: consent, revision } = await store.get('texts');
+  const enabled = consent?.enabled && consent.service === line.service;
+  if (body.action === 'sms-enable' && body.verbalYes === true &&
+      body.confirm === config.owner.slice(-4) && !enabled) {
+    // Commit consent before sending. A concurrent or repeated request cannot
+    // send another confirmation for the same enrollment.
+    const record = { enabled: true, owner: config.owner, service: line.service,
+      method: 'verbal', at: Date.now() };
+    await store.put('texts', record, revision);
+    try {
+      await store.client.messages.create({ messagingServiceSid: line.service,
+        from: config.from, to: config.owner, body: confirmation });
+    } catch {
+      await change(store, 'texts', current => current?.at === record.at && { ...current, enabled: false });
+      return { message: 'Twilio did not confirm the subscription text. Replies are off. Check Twilio message logs.' };
+    }
+    return { enabled: true, message: 'Twilio accepted the confirmation request. When it arrives, text PING back.' };
+  }
+  return { enabled: !!enabled, ready: true, message: line.message +
+    (enabled ? ' Replies are enabled. Text PING to test.' : ' Replies are off.') };
+}
+
+export async function replyToText(fields, config, store, generate) {
+  const keyword = fields.Body?.trim().toUpperCase() || '';
+  if (fields.OptOutType === 'STOP' || /^(STOP|STOPALL|CANCEL|END|QUIT|REVOKE|OPTOUT|UNSUBSCRIBE)$/.test(keyword)) {
+    await change(store, 'texts', old => old?.enabled && { ...old, enabled: false, stopped: Date.now() });
+    return;
+  }
+  // Twilio handles its reserved commands and Advanced Opt-Out responses.
+  if (fields.OptOutType || !keyword || /^(START|UNSTOP|YES)$/.test(keyword)) return;
+  const { data } = await store.get('texts');
+  if (!data?.enabled || data.owner !== fields.From ||
+      (fields.MessagingServiceSid && data.service !== fields.MessagingServiceSid)) return;
+  const digest = createHmac('sha256', config.signing).update(fields.MessageSid).digest('hex');
+  try {
+    await store.service.documents.create({ uniqueName: store.name('sms_' + digest), data: { seen: true }, ttl: 86400 });
+  } catch (error) {
+    if (error.status === 409) return;
+    throw error;
+  }
+  if (keyword === 'HELP' || keyword === 'INFO') {
+    return 'AEGIS AI assistant. Text a question for a reply. Message frequency varies. Msg & data rates may apply. Reply STOP to unsubscribe.';
+  }
+  if (keyword === 'PING') return 'AEGIS is connected. Two-way texting works. Reply HELP for help or STOP to unsubscribe.';
+  let answer;
+  try {
+    answer = await generate(fields.Body.trim().slice(0, 1500));
+  } catch {
+    return 'AEGIS could not answer right now. Try again later. Reply STOP to unsubscribe.';
+  }
+  if (!answer || /https?:\/\/|www\.|(?:\d[\s().+-]*){10}/i.test(answer)) {
+    return 'AEGIS could not send this answer by text. Please rephrase. Reply STOP to unsubscribe.';
+  }
+  const current = (await store.get('texts')).data;
+  if (!current?.enabled || current.at !== data.at) return;
+  return 'AEGIS: ' + Array.from(answer.trim()).slice(0, 400).join('') + ' Reply STOP to unsubscribe.';
+}

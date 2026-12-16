@@ -65,6 +65,18 @@
       <small>Twilio call and speech charges apply. Calls can fail or arrive late. Keep a separate alarm.</small>
     </section>
     <section>
+      <div class="row"><h2>Text messages</h2><button id="checkSms">Check texting</button></div>
+      <p id="smsState" role="status">Check your Twilio number and campaign without sending a text.</p>
+      <button id="connectSms" hidden>Connect incoming SMS</button>
+      <div id="enrollSms" hidden>
+        <small>Only enroll your own phone after verbal consent. Read this aloud and answer yes if you agree.</small>
+        <blockquote>Would you like to receive conversational, reminder, and account-related text messages from AEGIS at this number? Message frequency varies. Message and data rates may apply. Reply STOP to unsubscribe or HELP for assistance. Consent is not a condition of purchase.</blockquote>
+        <button id="enableSms" class="primary">I said yes · Send confirmation</button>
+      </div>
+      <button id="stopSms" hidden>Turn off replies</button>
+      <small>One-to-one SMS only. AI replies use the current message. Use the dashboard for alarms. <a href="/sms-consent/">SMS consent</a> · <a href="/privacy/">Privacy</a> · <a href="/terms/">Terms</a></small>
+    </section>
+    <section>
       <h2>Call history</h2>
       <p id="saving"></p>
       <div class="row"><button id="toggle"></button><button id="reload">Refresh history</button></div>

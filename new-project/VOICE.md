@@ -100,6 +100,34 @@ key, Twilio account, or either phone number. These settings bind the encrypted
 data and pending jobs. Changing them can make old data inaccessible and
 invalidate pending jobs. Do not share secrets or put them in source control.
 
+## Optional owner texting
+
+On the private page choose **Check texting**. This reads the purchased line,
+its Messaging Service sender pool, live A2P campaign and inbound routing.
+If the number is missing from the sender pool, add it in the Messaging
+Service linked to the approved campaign. Do not register another campaign.
+
+**Connect incoming SMS** changes only a blank or Twilio demo number-level
+SMS URL to POST /api/sms. It leaves custom routes, TwiML applications,
+service-wide settings and voice untouched. If the Messaging Service controls
+routing, review its integration before changing anything. Use number-level
+routing for a dedicated line. Avoid routing other senders to this app.
+
+After the owner gives explicit verbal consent using the published script,
+record consent on the private page. This sends a billed confirmation to
+the first personal number only. Wait for it, then text PING for a fixed
+reply that uses no AI. Text a question separately to test OpenAI Responses
+access. Set request access for /v1/responses on the server key if needed.
+The private page can turn replies off. Keep Twilio opt-out handling enabled.
+Twilio may intercept reserved keywords before they reach AEGIS.
+
+Only direct plain-text messages from the enrolled owner are supported.
+Use a separate individual conversation. Group chats, MMS, scheduled texts
+and automatic call summaries are unsupported. The app does not copy SMS
+content into history or send prior calls to the text model. Ordinary text
+questions go to OpenAI for a single response with storage disabled. Twilio
+and OpenAI can retain operational records under their own policies.
+
 ## Local verification
 
 Run `npm ci` and `npm test` from `new-project` with Node 22 or newer.
