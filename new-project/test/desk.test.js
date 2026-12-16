@@ -1,0 +1,160 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
+import { randomBytes } from 'node:crypto';
+import { createServer } from 'node:http';
+import desk, { manage } from '../api/desk.js';
+import awake, { answer } from '../api/awake.js';
+import { capture, readCall } from '../lib/history.js';
+import { privateSettings, unseal } from '../lib/private.js';
+import { arm, deliver, heardAwake, mornings } from '../lib/wake.js';
+import { authorizedInvite, ticket } from '../lib/voice.js';
+
+const now = Date.parse('2026-12-16T04:45Z');
+const env = {
+  VERCEL_ENV: 'production', VERCEL_PROJECT_PRODUCTION_URL: 'voice.example.org',
+  AEGIS_ACCESS_KEY: randomBytes(24).toString('hex'), TWILIO_ACCOUNT_SID: 'AC' + 'a'.repeat(32),
+  TWILIO_AUTH_TOKEN: randomBytes(16).toString('hex'), TWILIO_NUMBER: '+12025550101',
+  AEGIS_CALLERS: '+12025550102,+12025550103'
+};
+const config = privateSettings(env);
+const starts = mornings('05:00', true, now);
+
+function fixture() {
+  const calls = [], jobs = [], docs = new Map();
+  const store = {
+    client: { calls: { async create(body) {
+      calls.push(body);
+      return { sid: 'CA' + String(calls.length).padStart(32, '0') };
+    } } },
+    async get(key) { return structuredClone(docs.get(key) || { data: null }); },
+    async put(key, data, revision) {
+      if (revision !== docs.get(key)?.revision) throw Object.assign(new Error(), { status: 412 });
+      docs.set(key, { data: structuredClone(data), revision: (revision || 0) + 1 });
+    }
+  };
+  const queue = {
+    async sendBatch(topic, messages) {
+      assert.equal(topic, 'aegis-wake');
+      jobs.push(...messages);
+      return messages.map(() => ({ status: 'sent' }));
+    }
+  };
+  const run = i => deliver(config, store, jobs[i].payload, now + jobs[i].delaySeconds * 1000);
+  const respond = async (fields, round = '1') => {
+    const curr = (await store.get('morning')).data;
+    const url = new URL(config.origin + '/api/awake?alarm=morning&id=' + curr.id +
+      '&attempt=' + curr.attempt + '&round=' + round);
+    return answer(config, store, url, {
+      From: config.from, To: config.owner, AccountSid: config.sid, CallSid: curr.sid, ...fields
+    });
+  };
+  return { store, queue, calls, jobs, run, respond };
+}
+
+test('Tampa schedule has four mornings ending Saturday, with summer and DST rules', () => {
+  assert.deepEqual(starts, [16,17,18,19].map(d => Date.parse('2026-12-' + d + 'T10:00Z')));
+  assert.deepEqual(mornings('05:00', false, Date.parse('2026-06-04T04:01Z')), [Date.parse('2026-06-04T09:00Z')]);
+  assert.throws(() => mornings('02:30', false, Date.parse('2026-03-08T05:01Z')));
+  assert.throws(() => mornings('25:30', true, now));
+});
+
+test('24 scheduled attempts, only one paid call on concurrent delivery, voice skips rest of day', async () => {
+  const { queue, store, jobs, run, calls, respond } = fixture();
+  await manage({ action: 'morning', time: '05:00', series: true, starts, confirm: '0102' }, config, store, queue, now);
+  assert.equal(jobs.length, 24);
+  assert.equal(jobs[5].delaySeconds - jobs[0].delaySeconds, 1500);
+  assert(!JSON.stringify(jobs).includes(config.owner));
+  await Promise.all([run(0), run(0)]);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].to, config.owner);
+  assert.match(calls[0].twiml, /dtmf speech/);
+  assert.match(await respond({ SpeechResult: 'Hi' }), /press one/);
+  assert.equal(await respond({ Digits: '1', To: '+12025550999' }), null);
+  assert.match(await respond({ SpeechResult: "I'm up!", Confidence: '0.98' }), /stopped/);
+  for (let i = 1; i < 7; i++) await run(i);
+  assert.equal(calls.length, 2);
+  assert.match(await respond({ Digits: '2' }), /pillow/);
+  await run(7);
+  assert.match(await respond({ Digits: '1' }, '2'), /stopped/);
+  await run(8);
+  assert.equal(calls.length, 3);
+  await manage({ action: 'stop', kind: 'morning' }, config, store, queue);
+  await run(12);
+  assert.equal(calls.length, 3);
+});
+
+test('silence and voicemail never acknowledge, retries end after six, tests are independent', async () => {
+  for (const text of ['', 'hello', "I'm not awake", 'leave a message', 'not up']) {
+    assert.equal(heardAwake({ SpeechResult: text }), false);
+  }
+  assert.equal(heardAwake({ SpeechResult: 'I am awake.', Confidence: '0.1' }), false);
+  assert.equal(heardAwake({ SpeechResult: 'Yes, I’m awake.' }), true);
+  const { queue, store, jobs, run, calls, respond } = fixture();
+  await arm(queue, config, store, 'morning', starts.slice(0, 1), now);
+  await manage({ action: 'test', confirm: '0102' }, config, store, queue, now);
+  assert.equal(jobs.length, 7);
+  await run(6);
+  await run(0);
+  assert.match(await respond({}), /press one/);
+  assert.match(await respond({}, '2'), /didn’t catch/);
+  for (let i = 1; i < 6; i++) await run(i);
+  assert.equal(calls.length, 7);
+  assert.match(await respond({ Digits: '2' }), /last call/);
+});
+
+test('failed batch, replaced schedule, tampered queue job, wrong suffix and late delivery cannot dial', async () => {
+  const { queue, store, jobs, run, calls } = fixture();
+  await assert.rejects(manage({ action: 'test', confirm: '0000' }, config, store, queue));
+  await assert.rejects(arm({ sendBatch: async () => [{ status: 'failed' }] }, config, store, 'test', [now], now));
+  assert.equal((await store.get('test')).data, null);
+  await arm(queue, config, store, 'morning', starts, now);
+  await arm(queue, config, store, 'morning', starts, now);
+  await run(0);
+  await deliver(config, store, { ...jobs[24].payload, attempt: 4 }, starts[0]);
+  await deliver(config, store, jobs[24].payload, starts[0] + 70000);
+  assert.equal(calls.length, 0);
+});
+
+test('no unauthenticated control or unsigned acknowledgement, preview cannot dial', async t => {
+  assert.equal(privateSettings({ ...env, VERCEL_ENV: 'preview' }), null);
+  assert.equal(privateSettings({ ...env, AEGIS_ACCESS_KEY: 'bad' }), null);
+  Object.assign(process.env, env);
+  const server = createServer((req, res) => (req.url === '/api/desk' ? desk : awake)(req, res));
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => server.close());
+  const base = 'http://127.0.0.1:' + server.address().port;
+  assert.equal((await fetch(base + '/api/desk', { method: 'POST' })).status, 401);
+  assert.equal((await fetch(base + '/api/awake', { method: 'POST', body: new URLSearchParams('Digits=1') })).status, 403);
+  const response = await fetch(base + '/api/desk', { method: 'POST',
+    headers: { authorization: 'Bearer ' + config.key },
+    body: JSON.stringify({ action: 'preview', time: '05:00', series: false }) });
+  assert.equal(response.status, 200);
+  assert.equal((await response.json()).starts.length, 1);
+});
+
+test('signed saving flag, encrypted incremental transcription, out-of-order completion', async () => {
+  const proof = ticket(config, 'CA' + '0'.repeat(32), undefined, true);
+  assert(authorizedInvite(config, [{ name: 'x-aegis', value: proof }]));
+  assert(!authorizedInvite(config, [{ name: 'x-aegis', value: proof.replace('.save', '') }]));
+  const socket = new EventEmitter();
+  const control = Object.assign(new EventEmitter(), { socket });
+  const rows = [];
+  let id;
+  const maps = name => ({ syncMapItems: name === 'history' ?
+    { create: async item => { id = item.key; } } :
+    { create: async item => rows.push(item), list: async () => rows.sort((a,b) => a.key.localeCompare(b.key)) } });
+  maps.create = async opts => ({ sid: opts.uniqueName });
+  const store = { name: s => s, service: { syncMaps: maps } };
+  const done = capture(control, config, store);
+  for (const id of ['a','b']) control.emit('conversation.item.added', { item: { id } });
+  control.emit('response.output_audio_transcript.done', { item_id: 'b', transcript: 'Private answer' });
+  control.emit('conversation.item.input_audio_transcription.completed', { item_id: 'a', transcript: 'Private question' });
+  socket.emit('close');
+  await done;
+  assert(!JSON.stringify(rows).includes('Private'));
+  assert.throws(() => unseal(config, 'different', rows[0].data));
+  assert.deepEqual(await readCall(store, config, id), [
+    { role: 'You', text: 'Private question' }, { role: 'AEGIS', text: 'Private answer' }
+  ]);
+});

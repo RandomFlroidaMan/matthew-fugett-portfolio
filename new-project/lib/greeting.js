@@ -1,10 +1,15 @@
+import { waitUntil } from '@vercel/functions';
+import { capture } from './history.js';
+import { storage } from './private.js';
 import { OpenAIRealtimeWS } from 'openai/realtime/ws';
 
-// Attach to the accepted SIP call only long enough to start the first turn.
-// Closing this control socket leaves audio and turn detection on the SIP leg.
-export async function greetCaller(client, callID) {
+export async function greetCaller(client, callID, history) {
   const control = new OpenAIRealtimeWS({ callID, options: { handshakeTimeout: 2500 } }, client);
+  let saving = false;
   let timeout;
+  const greeting = history
+    ? 'Hey, it’s Aegis, your AI assistant. I’m transcribing this call for your private history. What’s on your mind?'
+    : 'Hey, it’s Aegis, your AI assistant. What’s on your mind?';
   try {
     await new Promise((resolve, reject) => {
       timeout = setTimeout(() => reject(new Error('Greeting timed out')), 4000);
@@ -13,17 +18,23 @@ export async function greetCaller(client, callID) {
       control.on('response.created', resolve);
       control.on('input_audio_buffer.speech_started', resolve);
       control.socket.once('open', () => {
+        if (history) {
+          waitUntil(capture(control, history, storage(history)).catch(() => {
+            console.warn('Transcript unavailable.');
+          }));
+          saving = true;
+        }
         control.send({
           type: 'response.create',
           response: {
             output_modalities: ['audio'],
-            instructions: 'In a warm, natural voice, say exactly: “Hey, it’s Aegis, your AI assistant. What’s on your mind?” Then wait for the caller.'
+            instructions: 'In a warm, natural voice, say exactly: “' + greeting + '” Then wait for the caller.'
           }
         });
       });
     });
   } finally {
     clearTimeout(timeout);
-    control.close();
+    if (!saving) control.close();
   }
 }

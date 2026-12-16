@@ -1,8 +1,53 @@
 {
   "outputDirectory": "public",
   "redirects": [
-    { "source": "/privacy", "destination": "/privacy/", "permanent": true },
-    { "source": "/terms", "destination": "/terms/", "permanent": true },
-    { "source": "/sms-consent", "destination": "/sms-consent/", "permanent": true }
+    {
+      "source": "/privacy",
+      "destination": "/privacy/",
+      "permanent": true
+    },
+    {
+      "source": "/terms",
+      "destination": "/terms/",
+      "permanent": true
+    },
+    {
+      "source": "/sms-consent",
+      "destination": "/sms-consent/",
+      "permanent": true
+    },
+    {
+      "source": "/chats",
+      "destination": "/chats/",
+      "permanent": true
+    }
+  ],
+  "functions": {
+    "api/realtime.js": {
+      "maxDuration": 300
+    },
+    "api/wake-worker.js": {
+      "experimentalTriggers": [
+        {
+          "type": "queue/v2beta",
+          "topic": "aegis-wake"
+        }
+      ]
+    }
+  },
+  "headers": [
+    {
+      "source": "/chats/(.*)",
+      "headers": [
+        {
+          "key": "Content-Security-Policy",
+          "value": "default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
+        },
+        {
+          "key": "X-Robots-Tag",
+          "value": "noindex, nofollow"
+        }
+      ]
+    }
   ]
 }

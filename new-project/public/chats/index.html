@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex,nofollow">
+  <title>AEGIS · Calls</title>
+  <link rel="stylesheet" href="/aegis.css">
+  <link rel="stylesheet" href="/chats/desk.css">
+  <script type="module" src="/chats/desk.js"></script>
+</head>
+<body>
+<header>
+  <a href="/" aria-label="AEGIS home"><svg width="30" height="34" viewBox="0 0 30 34" aria-hidden="true">
+    <path fill="currentColor" d="M15 0 29 5v9q0 12-14 20Q1 26 1 14V5Z"/>
+    <path fill="white" d="M6 21 15 6l9 15h-4l-5-9-5 9Zm6 0 3-5 3 5Z"/>
+  </svg>AEGIS</a>
+  <button id="lock" hidden>Lock</button>
+</header>
+<main>
+  <div class="sky">
+    <svg viewBox="0 0 600 165" preserveAspectRatio="xMaxYMid slice" aria-hidden="true">
+      <defs>
+        <linearGradient id="dawn" x2="0" y2="1">
+          <stop stop-color="#093a40"/><stop offset=".62" stop-color="#518c82"/><stop offset="1" stop-color="#ffc486"/>
+        </linearGradient>
+      </defs>
+      <path fill="url(#dawn)" d="M0 0H600V165H0Z"/>
+      <g fill="#ffe3a7">
+        <circle cx="498" cy="115" r="36"/><circle cx="498" cy="115" r="50" opacity=".14"/><circle cx="498" cy="115" r="69" opacity=".07"/>
+        <circle cx="352" cy="44" r="1.5"/><circle cx="559" cy="32" r="1"/><circle cx="459" cy="26" r="1"/><circle cx="404" cy="67" r="1"/>
+      </g>
+      <path fill="#44796f" d="M0 150Q210 70 390 124T600 86V165H0Z"/>
+      <path fill="#215959" d="M0 120Q165 165 308 124T600 152V165H0Z"/>
+      <path fill="#0a393d" d="M0 113Q240 184 467 144T600 115V165H0Z"/>
+    </svg>
+    <h1>Calls &amp; chats</h1>
+  </div>
+  <p role="status" id="notice"></p>
+  <form id="login">
+    <label for="secret">AEGIS access key</label>
+    <input id="secret" type="password" autocomplete="current-password" required>
+    <button class="primary">Unlock</button>
+  </form>
+  <div id="desk" hidden>
+    <section>
+      <div class="row"><h2>Wake-up calls</h2><button id="refresh">Refresh</button></div>
+      <p id="phone"></p>
+      <div class="status"><strong id="state"></strong><p id="testState"></p></div>
+      <div class="row">
+        <button id="test">Test in 1 minute</button><button id="stopTest" hidden>Cancel test</button>
+        <button id="stop" hidden>Stop all mornings</button>
+      </div>
+      <label for="time">Tampa time</label>
+      <div class="row">
+        <input id="time" type="time" value="05:00" required>
+        <select id="series" aria-label="Repeat">
+          <option value="series">Daily through Saturday</option>
+          <option value="once">Next occurrence only</option>
+        </select>
+      </div>
+      <p id="preview"></p>
+      <button id="arm" class="primary">Schedule calls</button>
+      <p>Say “I’m up” or press 1 to stop for the morning. Press 2 for five more minutes. Six attempts max, five minutes apart. The test calls once.</p>
+      <small>Twilio call and speech charges apply. Calls can fail or arrive late. Keep a separate alarm.</small>
+    </section>
+    <section>
+      <h2>Call history</h2>
+      <p id="saving"></p>
+      <div class="row"><button id="toggle"></button><button id="reload">Refresh history</button></div>
+      <p>Only future calls from your number can be transcribed. Text expires after 30 days. Transcripts can miss words or the last turn. No audio is saved by AEGIS.</p>
+      <div id="calls"></div>
+      <div id="thread" hidden>
+        <h3 id="date"></h3>
+        <div id="turns"></div>
+        <div class="row"><button id="copy" class="primary">Copy for ChatGPT</button><button id="delete">Delete</button></div>
+        <small id="copied" role="status"></small>
+      </div>
+    </section>
+  </div>
+</main>
+</body>
+</html>

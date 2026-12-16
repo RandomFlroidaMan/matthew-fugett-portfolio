@@ -9,6 +9,8 @@
     "test": "node --test"
   },
   "dependencies": {
+    "@vercel/functions": "4.0.1",
+    "@vercel/queue": "0.12.0",
     "openai": "7.75.0",
     "twilio": "6.4.0",
     "ws": "8.23.2"

@@ -1,3 +1,4 @@
+import { privateSettings } from '../lib/private.js';
 import OpenAI from 'openai';
 import { greetCaller } from '../lib/greeting.js';
 import { authorizedInvite, configuration, rawBody } from '../lib/voice.js';
@@ -43,9 +44,16 @@ export default async function realtime(req, res) {
   if (event.created_at < Date.now() / 1000 - 60) return res.writeHead(204).end();
   try {
     if (authorizedInvite(config, headers)) {
-      await client.realtime.calls.accept(id, session);
+      const proof = headers.find(h => h.name?.toLowerCase() === 'x-aegis').value;
+      const history = proof.includes('.save.') && privateSettings();
+      const options = history ? {
+        ...session,
+        audio: { ...session.audio, input: { transcription: { model: 'gpt-4o-mini-transcribe' } } },
+        instructions: session.instructions + ' Tell the caller in your introduction that this call is transcribed for their private history.'
+      } : session;
+      await client.realtime.calls.accept(id, options);
       try {
-        await greetCaller(client, id);
+        await greetCaller(client, id, history);
       } catch {
         // A greeting failure must never cause a second acceptance or hang up.
         console.warn('Voice greeting unavailable. Caller can still speak first.');

@@ -1,11 +1,10 @@
 # AEGIS incoming calls
 
 This is a short conversational call test. Twilio rings until OpenAI answers over SIP.
-After authorization and acceptance, a short-lived control connection asks the
-live voice to greet the caller first.
-Audio flows between providers, so no long-running Vercel connection is needed.
-The app does not record calls or save transcripts. The providers process the
-call and may retain data under their own policies.
+A control connection asks the live voice to greet the caller first. Audio flows
+between providers. The app does not save audio. Optional text history keeps
+the control connection open during the call. Providers may retain data under
+their own policies.
 
 ## Setup
 
@@ -58,8 +57,46 @@ query strings. Leave the SMS settings alone.
 - A valid Twilio signature proves the request came from Twilio. Caller ID can
   still be spoofed. Keep this test conversational. Add independent user
   authentication before allowing access to private records or actions.
-- This version has no outbound dialing, SMS responses, reminders or memory
-  across calls. It leaves the compliance pages public.
+- SMS and voice commands that change schedules are disabled. The assistant
+  cannot access prior calls. The compliance pages stay public.
+
+## Private page and optional outbound calls
+
+Use Production only. Keep the owner's personal US cell first in AEGIS_CALLERS.
+Set TWILIO_ACCOUNT_SID to the owning account SID, TWILIO_NUMBER to the purchased
+US number in +1 format, and AEGIS_ACCESS_KEY to a new random 32-character
+password (24–128 printable ASCII characters, no spaces). Save these as secrets
+and redeploy. The production domain from VERCEL_PROJECT_PRODUCTION_URL must
+accept public Twilio webhooks. The default Twilio Sync service and Vercel
+Queues must be available. No changes to the existing Twilio routes are needed.
+
+Open /chats/ with the access key. Check the last four digits. Test in 1 minute
+requests one paid call after confirmation. Say “I'm up” or press 1. Use Refresh
+to verify “Awake confirmed”. If no call arrives, check Vercel queue delivery,
+Twilio Sync and Twilio call logs before enabling a schedule. Keep a separate
+alarm. Voice calls, speech recognition, storage, queue and transcription usage
+may incur charges. Delivery and recognition are best effort.
+
+Review the proposed Tampa dates, choose Schedule calls and confirm. Each date
+has six attempts five minutes apart. Press 2 or leave the call unconfirmed to
+keep the remaining attempts. Acknowledgement ends only that morning. Stop all
+mornings invalidates future jobs. A call already in flight can still ring.
+The next schedule replaces the prior one. Test calls are independent. Late
+jobs over one minute behind are skipped. Requests are claimed before dialing,
+so a network failure can skip an attempt. The test and latest schedule state
+are replaced on the next test or schedule.
+
+Choose Save my future calls only with consent from everyone present. Calls
+with saving enabled have a 275-second SIP limit within the 300-second worker
+budget. Twilio Sync holds encrypted transcripts for 30 days. A dropped control
+connection or abrupt hangup can cause incomplete transcripts. Use Refresh
+history, open a call, and Copy for ChatGPT to paste it manually. Deleting the
+AEGIS copy does not delete exports. Saving will not recover older calls.
+
+Stop schedules and delete or export transcripts before changing the access
+key, Twilio account, or either phone number. These settings bind the encrypted
+data and pending jobs. Changing them can make old data inaccessible and
+invalidate pending jobs. Do not share secrets or put them in source control.
 
 ## Local verification
 

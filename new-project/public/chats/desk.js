@@ -1,0 +1,147 @@
+const $ = id => document.getElementById(id);
+const date = ms => new Date(ms).toLocaleString('en-US', {
+  timeZone: 'America/New_York', weekday: 'short', month: 'short', day: 'numeric',
+  hour: 'numeric', minute: '2-digit'
+});
+let key, state, starts, active, transcript;
+
+async function api(action, options = {}) {
+  const response = await fetch('/api/desk', {
+    method: 'POST', cache: 'no-store',
+    headers: { Authorization: 'Bearer ' + key, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ action, ...options })
+  });
+  const result = await response.json();
+  if (!response.ok) throw new Error(result.error || 'Please refresh and try again.');
+  return result;
+}
+let busy = false;
+function task(fn) {
+  return async event => {
+    event?.preventDefault();
+    if (busy) return;
+    busy = true;
+    $('notice').textContent = '';
+    const controls = document.querySelectorAll('button:not(#lock), input, select');
+    controls.forEach(el => el.disabled = true);
+    try {
+      await fn();
+    } catch (error) {
+      $('notice').textContent = error.message;
+    } finally {
+      controls.forEach(el => el.disabled = false);
+      busy = false;
+    }
+  };
+}
+
+function schedule() {
+  return { time: $('time').value, series: $('series').value === 'series' };
+}
+async function preview() {
+  starts = null;
+  $('preview').textContent = '';
+  starts = (await api('preview', schedule())).starts;
+  $('preview').textContent = 'Proposed • ' + date(starts[0]) +
+    (starts.length > 1 ? ' through ' + date(starts.at(-1)) : '');
+}
+function describe(alarm, name) {
+  if (!alarm || alarm.status === 'off') return name + ' off';
+  const last = {
+    scheduled: 'Scheduled', requested: 'Call requested', dialing: 'Requesting call',
+    awake: 'Awake confirmed', missed: 'Delivery late, skipped', failed: 'Call request failed or timed out'
+  }[alarm.status];
+  const next = alarm.starts.flatMap(ms => Array.from({ length: name === 'Test' ? 1 : 6 }, (_, i) =>
+    (ms === alarm.start && (alarm.status === 'awake' || i < alarm.attempt)) || ms < alarm.start
+      ? 0 : ms + i * 300000)).find(ms => ms > Date.now());
+  return name + ' · ' + last + (alarm.attempt ? ' · ' + date(alarm.start) + ' · attempt ' + alarm.attempt : '') +
+    (next ? ' · Next ' + date(next) + (alarm.starts.length > 1 ? ' · Ends ' + date(alarm.starts.at(-1)) : '')
+      : ' · No more scheduled calls');
+}
+async function refresh() {
+  state = await api('status');
+  $('phone').textContent = 'Your phone ending in ' + state.suffix + ' · Tampa time';
+  $('state').textContent = describe(state.morning, 'Alarm');
+  $('testState').textContent = describe(state.test, 'Test');
+  $('stop').hidden = !state.morning || state.morning.status === 'off';
+  $('stopTest').hidden = !state.test || state.test.status === 'off';
+  $('saving').textContent = state.saving ? 'Saving future calls' : 'Saving is off';
+  $('toggle').textContent = state.saving ? 'Stop saving calls' : 'Save my future calls';
+}
+
+async function place(test) {
+  if (!test && !starts) return preview();
+  const plan = test ? 'One test call in a minute.' :
+    'Replace the morning schedule with up to six calls per day on these dates?\n' + starts.map(date).join('\n');
+  if (!confirm(plan + '\n\nI agree to automated calls to my phone ending in ' +
+      state.suffix + '. Twilio charges apply.')) return;
+  await api(test ? 'test' : 'morning', { ...schedule(), starts, confirm: state.suffix });
+  await refresh();
+  $('state').scrollIntoView({ block: 'center' });
+}
+
+async function history() {
+  const { calls } = await api('list');
+  $('calls').replaceChildren();
+  if (!calls.length) $('calls').textContent = 'No calls saved yet.';
+  for (const id of calls) {
+    const button = document.createElement('button');
+    button.textContent = date(Number(id.slice(0, 13))) + '  ↗';
+    button.onclick = task(async () => {
+      const { turns } = await api('open', { id });
+      active = id;
+      $('thread').hidden = false;
+      $('date').textContent = date(Number(id.slice(0, 13)));
+      $('copied').textContent = '';
+      transcript = turns.map(turn => turn.role + ' — ' + turn.text).join('\n\n');
+      $('turns').replaceChildren();
+      for (const line of turns) {
+        const p = document.createElement('p');
+        p.textContent = line.role + ' — ' + line.text;
+        $('turns').append(p);
+      }
+      if (!transcript) $('turns').textContent = 'No completed turns yet.';
+      $('thread').scrollIntoView();
+    });
+    $('calls').append(button);
+  }
+}
+$('login').onsubmit = task(async () => {
+  key = $('secret').value.trim();
+  await refresh();
+  $('login').hidden = true;
+  $('secret').value = '';
+  $('desk').hidden = $('lock').hidden = false;
+  await preview();
+  await history();
+});
+$('lock').onclick = () => location.reload();
+$('time').onchange = $('series').onchange = task(preview);
+$('test').onclick = task(() => place(true));
+$('arm').onclick = task(() => place(false));
+$('refresh').onclick = task(refresh);
+for (const [id, kind] of [['stop', 'morning'], ['stopTest', 'test']]) {
+  $(id).onclick = task(async () => {
+    await api('stop', { kind });
+    await refresh();
+  });
+}
+$('toggle').onclick = task(async () => {
+  if (!state.saving && !confirm('I consent to transcription of future calls from my number. I will get everyone’s permission before calling. Transcription charges apply.')) return;
+  await api('consent', { enabled: !state.saving });
+  await refresh();
+});
+$('reload').onclick = task(history);
+$('copy').onclick = task(async () => {
+  if (!transcript) return;
+  await navigator.clipboard.writeText(transcript);
+  $('copied').textContent = 'Copied. Paste into your ChatGPT conversation.';
+});
+$('delete').onclick = task(async () => {
+  if (!confirm('Permanently delete this transcript?')) return;
+  await api('delete', { id: active });
+  transcript = '';
+  $('thread').hidden = true;
+  $('turns').replaceChildren();
+  await history();
+});

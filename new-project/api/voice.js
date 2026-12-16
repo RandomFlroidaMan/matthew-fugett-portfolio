@@ -1,3 +1,4 @@
+import { privateSettings, storage } from '../lib/private.js';
 import twilio from 'twilio';
 import { configuration, rawBody, ticket } from '../lib/voice.js';
 
@@ -29,9 +30,20 @@ export default async function voice(req, res) {
       !config.callers.includes(fields.From)) {
     response.reject({ reason: 'rejected' });
   } else {
+    let save = false;
+    const settings = privateSettings();
+    if (settings && fields.From === settings.owner && fields.To === settings.from &&
+        fields.AccountSid === settings.sid) {
+      try {
+        const consent = await storage(settings).get('consent');
+        save = consent.data?.enabled === true;
+      } catch {
+        console.warn('History unavailable. Continuing without saving.');
+      }
+    }
     const sip = 'sip:' + config.project + '@sip.api.openai.com;transport=tls' +
-      '?X-Aegis=' + ticket(config, fields.CallSid);
-    response.dial({ answerOnBridge: true, timeLimit: 300, timeout: 20 }).sip(sip);
+      '?X-Aegis=' + ticket(config, fields.CallSid, undefined, save);
+    response.dial({ answerOnBridge: true, timeLimit: save ? 275 : 300, timeout: 20 }).sip(sip);
     response.hangup();
   }
   res.writeHead(200, { 'Content-Type': 'text/xml; charset=utf-8' });

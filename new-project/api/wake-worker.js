@@ -1,0 +1,16 @@
+import { Queue } from '@vercel/queue';
+import { privateSettings, storage } from '../lib/private.js';
+import { deliver } from '../lib/wake.js';
+
+const queue = new Queue();
+export default queue.handleNodeCallback(async job => {
+  const config = privateSettings();
+  if (!config) return;
+  try {
+    await deliver(config, storage(config), job);
+  } catch {
+    throw new Error('Wake-up delivery unavailable');
+  }
+}, {
+  retry: (_, meta) => meta.deliveryCount >= 6 ? { acknowledge: true } : { afterSeconds: 10 }
+});
