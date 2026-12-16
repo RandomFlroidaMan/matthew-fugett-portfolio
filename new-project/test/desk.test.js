@@ -6,7 +6,7 @@ import { createServer } from 'node:http';
 import desk, { manage } from '../api/desk.js';
 import awake, { answer } from '../api/awake.js';
 import { capture, readCall } from '../lib/history.js';
-import { privateSettings, unseal } from '../lib/private.js';
+import { checkSettings, privateSettings, unseal } from '../lib/private.js';
 import { arm, deliver, heardAwake, mornings } from '../lib/wake.js';
 import { authorizedInvite, ticket } from '../lib/voice.js';
 
@@ -157,4 +157,20 @@ test('signed saving flag, encrypted incremental transcription, out-of-order comp
   assert.deepEqual(await readCall(store, config, id), [
     { role: 'You', text: 'Private question' }, { role: 'AEGIS', text: 'Private answer' }
   ]);
+});
+
+test('diagnostics name missing or malformed settings without exposing any values', () => {
+  for (const name of ['TWILIO_ACCOUNT_SID', 'TWILIO_NUMBER', 'AEGIS_CALLERS', 'TWILIO_AUTH_TOKEN', 'AEGIS_ACCESS_KEY', 'VERCEL_PROJECT_PRODUCTION_URL']) {
+    const { config, error } = checkSettings({ ...env, [name]: undefined });
+    assert.equal(config, null);
+    assert(error.includes(name));
+    for (const value of Object.values(env)) assert(!error.includes(value));
+  }
+  const broken = checkSettings({ ...env, TWILIO_ACCOUNT_SID: 'bad-sid', AEGIS_ACCESS_KEY: 'short-key' });
+  assert.match(broken.error, /TWILIO_ACCOUNT_SID/);
+  assert.match(broken.error, /AEGIS_ACCESS_KEY/);
+  assert.doesNotMatch(broken.error, /bad-sid|short-key/);
+  assert.equal(privateSettings({ ...env, TWILIO_NUMBER: '(202) 555-0101' }).namespace, config.namespace);
+  assert.equal(privateSettings({ ...env, TWILIO_NUMBER: '1 202-555-0101' }).from, config.from);
+  assert.equal(privateSettings({ ...env, TWILIO_NUMBER: '2025550102' }), null);
 });

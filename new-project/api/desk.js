@@ -1,5 +1,5 @@
 import { Queue } from '@vercel/queue';
-import { change, matches, privateSettings, storage } from '../lib/private.js';
+import { change, matches, checkSettings, storage } from '../lib/private.js';
 import { listCalls, prepareHistory, readCall } from '../lib/history.js';
 import { arm, mornings } from '../lib/wake.js';
 import { rawBody } from '../lib/voice.js';
@@ -55,8 +55,8 @@ export default async function desk(req, res) {
   res.setHeader('Content-Type', 'application/json');
   const send = (code, body) => res.writeHead(code).end(JSON.stringify(body));
   if (req.method !== 'POST') return send(405, {});
-  const config = privateSettings();
-  if (!config) return send(503, { error: 'Check all three Production settings and redeploy AEGIS.' });
+  const { config, error } = checkSettings();
+  if (!config) return send(503, { error });
   if (!matches(req.headers.authorization, 'Bearer ' + config.key)) {
     return send(401, { error: 'Check your AEGIS access key.' });
   }
@@ -67,6 +67,9 @@ export default async function desk(req, res) {
     return send(200, data);
   } catch (error) {
     if (error instanceof RangeError) return send(400, { error: error.message });
+    if (error.code === 20003) {
+      return send(502, { error: 'Twilio rejected the credentials. Check that TWILIO_ACCOUNT_SID and TWILIO_AUTH_TOKEN belong to the same live account.' });
+    }
     return send(502, { error: 'Could not confirm that action. Refresh to check the current status.' });
   }
 }
