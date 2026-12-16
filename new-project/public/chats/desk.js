@@ -53,11 +53,16 @@ function describe(alarm, name) {
       ? 'Twilio rejected the call (code ' + alarm.failureCode + ')'
       : 'Could not confirm the call. Check Twilio call logs before retrying.'
   }[alarm.status];
-  if (name === 'Test' && alarm.status !== 'scheduled') {
+  if (name === 'Test') {
+    if (alarm.status === 'scheduled' && alarm.start <= Date.now()) {
+      return Date.now() <= alarm.start + 60000
+        ? 'Test · Due now. Refresh in a few seconds to check delivery.'
+        : 'Test · Past due. No call request confirmed. Check Vercel Queues.';
+    }
     return 'Test · ' + last + ' · ' + date(alarm.start) +
       (alarm.status === 'requested' ? '. Say “I’m up” or press 1, then refresh.' : '');
   }
-  const next = alarm.starts.flatMap(ms => Array.from({ length: name === 'Test' ? 1 : 6 }, (_, i) =>
+  const next = alarm.starts.flatMap(ms => Array.from({ length: 6 }, (_, i) =>
     (ms === alarm.start && (alarm.status === 'awake' || i < alarm.attempt)) || ms < alarm.start
       ? 0 : ms + i * 300000)).find(ms => ms > Date.now());
   return name + ' · ' + last + (alarm.attempt ? ' · ' + date(alarm.start) + ' · attempt ' + alarm.attempt : '') +
