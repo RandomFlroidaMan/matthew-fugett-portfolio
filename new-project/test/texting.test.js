@@ -123,3 +123,32 @@ test('signed owner PING works once, other senders and duplicate deliveries recei
   assert.equal((await store.get('texts')).data.enabled, false);
   assert.equal(await replyToText({ ...fields, MessageSid: 'SM' + '3'.repeat(32) }, cfg, store, assert.fail), undefined);
 });
+
+test('deferred replies use the approved line once, persist encrypted context, and respect mid-reply opt-out', async t => {
+  const { messages, mock } = providers(t);
+  const store = await storage(cfg);
+  await store.put('texts', { enabled: true, service: mg, owner: cfg.owner, at: 42 });
+  const tasks = [];
+  const defer = promise => tasks.push(promise);
+  const fields = { ...incoming, Body: 'What is my project?' };
+  const respond = async () => 'Private answer';
+  assert.equal(await replyToText(fields, cfg, store, respond, defer), undefined);
+  await tasks[0];
+  assert.equal(messages.length, 1);
+  assert.equal(messages[0].To, cfg.owner);
+  assert.equal(messages[0].MessagingServiceSid, mg);
+  assert.match(messages[0].Body, /Private answer/);
+  await replyToText(fields, cfg, store, assert.fail, defer);
+  assert.equal(tasks.length, 1);
+  const doc = mock.mock.calls.find(({ arguments: [, opts] }) => opts.body?.get('UniqueName') === store.name('text_context'));
+  assert.equal(doc.arguments[1].body.get('Ttl'), '86400');
+  assert(!doc.arguments[1].body.get('Data').includes('Private'));
+  await replyToText({ ...fields, MessageSid: 'SM' + '3'.repeat(32) }, cfg, store, async (_, history) => {
+    assert.equal(history.at(-1).content, 'Private answer');
+    await replyToText({ ...incoming, Body: 'STOP' }, cfg, store, assert.fail);
+    return 'No longer allowed';
+  }, defer);
+  await tasks[1];
+  assert.equal(messages.length, 1);
+  assert.equal((await store.get('texts')).data.enabled, false);
+});

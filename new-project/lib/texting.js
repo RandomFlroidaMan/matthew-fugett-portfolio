@@ -1,4 +1,5 @@
 import { createHmac } from 'node:crypto';
+import { assistant } from './assistant.js';
 import { change } from './private.js';
 
 const confirmation = 'You are subscribed to AEGIS messages. Message frequency varies. Message and data rates may apply. Reply HELP for help or STOP to unsubscribe.';
@@ -80,7 +81,7 @@ export async function texting(body, config, store) {
     (enabled ? ' Replies are enabled. Text PING to test.' : ' Replies are off.') };
 }
 
-export async function replyToText(fields, config, store, generate) {
+export async function replyToText(fields, config, store, generate, defer) {
   const keyword = fields.Body?.trim().toUpperCase() || '';
   if (fields.OptOutType === 'STOP' || /^(STOP|STOPALL|CANCEL|END|QUIT|REVOKE|OPTOUT|UNSUBSCRIBE)$/.test(keyword)) {
     await change(store, 'texts', old => old?.enabled && { ...old, enabled: false, stopped: Date.now() });
@@ -89,7 +90,7 @@ export async function replyToText(fields, config, store, generate) {
   // Twilio handles its reserved commands and Advanced Opt-Out responses.
   if (fields.OptOutType || !keyword || /^(START|UNSTOP|YES)$/.test(keyword)) return;
   const { data } = await store.get('texts');
-  if (!data?.enabled || data.owner !== fields.From ||
+  if (!data?.enabled || fields.From !== config.owner || data.owner !== fields.From ||
       (fields.MessagingServiceSid && data.service !== fields.MessagingServiceSid)) return;
   const digest = createHmac('sha256', config.signing).update(fields.MessageSid).digest('hex');
   try {
@@ -102,16 +103,25 @@ export async function replyToText(fields, config, store, generate) {
     return 'AEGIS AI assistant. Text a question for a reply. Message frequency varies. Msg & data rates may apply. Reply STOP to unsubscribe.';
   }
   if (keyword === 'PING') return 'AEGIS is connected. Two-way texting works. Reply HELP for help or STOP to unsubscribe.';
-  let answer;
-  try {
-    answer = await generate(fields.Body.trim().slice(0, 1500));
-  } catch {
-    return 'AEGIS could not answer right now. Try again later. Reply STOP to unsubscribe.';
+  const enrolled = async () => {
+    const current = (await store.get('texts')).data;
+    return current?.enabled && current.at === data.at && current.service === data.service &&
+      current.owner === config.owner;
+  };
+  async function processText() {
+    let answer;
+    try {
+      answer = await assistant(fields.Body.trim().slice(0, 1600), config, store, data.at, enrolled, generate);
+    } catch {
+      answer = 'I could not complete that request. Check Calls & chats for alarm status.';
+    }
+    if (answer && await enrolled()) return 'AEGIS: ' + answer + ' Reply STOP to unsubscribe.';
   }
-  if (!answer || /https?:\/\/|www\.|(?:\d[\s().+-]*){10}/i.test(answer)) {
-    return 'AEGIS could not send this answer by text. Please rephrase. Reply STOP to unsubscribe.';
-  }
-  const current = (await store.get('texts')).data;
-  if (!current?.enabled || current.at !== data.at) return;
-  return 'AEGIS: ' + Array.from(answer.trim()).slice(0, 400).join('') + ' Reply STOP to unsubscribe.';
+  if (!defer) return processText();
+  // Return empty TwiML promptly. The model may take longer than Twilio's webhook timeout.
+  defer(processText().then(async body => {
+    if (body) await store.client.messages.create({
+      messagingServiceSid: data.service, from: config.from, to: config.owner, body
+    });
+  }).catch(() => console.warn('SMS response unavailable.')));
 }

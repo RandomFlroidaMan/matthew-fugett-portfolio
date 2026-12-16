@@ -1,6 +1,7 @@
 import { QueueClient } from '@vercel/queue';
 import { change, matches, checkSettings, storage } from '../lib/private.js';
-import { listCalls, prepareHistory, readCall } from '../lib/history.js';
+import { continueChat } from '../lib/assistant.js';
+import { followUp, listCalls, prepareHistory, readCall } from '../lib/history.js';
 import { texting } from '../lib/texting.js';
 import { arm, callNow, mornings, SchedulingError } from '../lib/wake.js';
 import { rawBody } from '../lib/voice.js';
@@ -8,7 +9,7 @@ import { rawBody } from '../lib/voice.js';
 function summary(alarm) {
   if (!alarm) return null;
   const { starts, status, attempt, start } = alarm;
-  return { starts, status, attempt, start, failureCode: alarm.failureCode ?? null };
+  return { starts, status, attempt, start, failureCode: alarm.failureCode ?? null, voice: alarm.voice };
 }
 
 export async function manage(body, config, store, queue, now = Date.now()) {
@@ -50,6 +51,8 @@ export async function manage(body, config, store, queue, now = Date.now()) {
     case 'sms-enable':
     case 'sms-off':
       return texting(body, config, store);
+    case 'continue':
+      return followUp(store, config, body, continueChat);
     case 'list':
       return { calls: await listCalls(store) };
     case 'open':
@@ -70,7 +73,7 @@ export default async function desk(req, res) {
     return send(401, { error: 'Check your AEGIS access key.' });
   }
   const raw = await rawBody(req);
-  if (!raw || raw.length > 2048) return send(400, {});
+  if (!raw || raw.length > 8192) return send(400, {});
   let stage = 'Reading the request';
   try {
     const body = JSON.parse(raw);
@@ -86,6 +89,7 @@ export default async function desk(req, res) {
     } else {
       stage = body.action === 'status' ? 'Reading Twilio Sync settings' : 'Updating the dashboard';
     }
+    if (body.action === 'continue') stage = 'Continuing the chat';
     if (body.action === 'now') stage = 'Updating the test in Twilio Sync';
     if (body.action?.startsWith('sms-')) stage = 'Twilio messaging setup';
     const data = await manage(body, config, store, queue);
@@ -93,7 +97,7 @@ export default async function desk(req, res) {
   } catch (error) {
     if (error instanceof SchedulingError) return send(502, { error: error.message });
     if (error instanceof RangeError) return send(400, { error: error.message });
-    if (Number(error.code) === 20003 || error.status === 401) {
+    if (Number(error.code) === 20003 || (error.status === 401 && stage !== 'Continuing the chat')) {
       return send(502, { error: 'Twilio rejected the credentials. Check that TWILIO_ACCOUNT_SID and TWILIO_AUTH_TOKEN belong to the same live account.' });
     }
     const code = Number(error.code) || Number(error.status);

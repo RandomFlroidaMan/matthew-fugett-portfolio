@@ -1,4 +1,5 @@
 import { createHmac, randomUUID } from 'node:crypto';
+import { speak } from './wake-audio.js';
 import twilio from 'twilio';
 import { change, matches } from './private.js';
 
@@ -20,11 +21,15 @@ function tampa(dayUTC, time) {
   throw new RangeError('Choose a valid Tampa time.');
 }
 
-export function mornings(time, throughSaturday, now = Date.now()) {
+export function mornings(time, throughSaturday, now = Date.now(), firstDate) {
   if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(time)) throw new RangeError('Choose a valid time.');
   const date = zone.format(now).slice(0, 10);
   let start = Date.parse(date + 'T00:00:00Z');
-  if (time <= zone.format(now).slice(-5) || tampa(start, time) <= now + minute) start += day;
+  if (firstDate !== undefined) {
+    start = Date.parse(firstDate + 'T00:00:00Z');
+    if (!Number.isFinite(start) || new Date(start).toISOString().slice(0, 10) !== firstDate ||
+        tampa(start, time) <= now + minute) throw new RangeError('Choose a future Tampa date and time.');
+  } else if (time <= zone.format(now).slice(-5) || tampa(start, time) <= now + minute) start += day;
   const count = throughSaturday ? 7 - new Date(start).getUTCDay() : 1;
   const starts = Array.from({ length: count }, (_, i) => tampa(start + i * day, time));
   if (starts.at(-1) - now > 7 * day - 90 * minute) {
@@ -50,8 +55,7 @@ const jokes = [
   'Last call. Your bed and I have agreed to see other people.'
 ];
 
-const voice = 'Google.en-US-Neural2-F';
-export function wakePrompt(config, kind, id, attempt, second = false) {
+export async function wakePrompt(config, kind, id, attempt, second = false) {
   const xml = new twilio.twiml.VoiceResponse();
   const action = config.origin + '/api/awake?alarm=' + kind + '&id=' + id +
     '&attempt=' + attempt + '&round=' + (second ? 2 : 1);
@@ -61,15 +65,15 @@ export function wakePrompt(config, kind, id, attempt, second = false) {
   });
   const intro = kind === 'test' ? 'This is your wake-up test.' : 'Good morning. Time to get up.';
   const instructions = kind === 'test' ? 'Say I’m up, or press one to confirm.' : 'Tell me when you’re awake.';
-  gather.say({ voice }, second ? 'I missed that. Say I am up, or press one for awake. Press two if the pillow is winning.' :
-    'Hey, it’s Aegis, your AI assistant. ' + intro + ' ' + jokes[attempt - 1] + ' ' + instructions);
+  await speak(gather, config, second ? 'I missed that. Say I am up, or press one for awake. Press two if the pillow is winning.' :
+    'Hey, it’s Aegis, your AI assistant. ' + intro + ' ' + jokes[attempt - 1] + ' ' + instructions, second ? 3500 : 7000);
   xml.hangup();
   return xml.toString();
 }
 
-export function finish(message) {
+export async function finish(config, message) {
   const xml = new twilio.twiml.VoiceResponse();
-  xml.say({ voice }, message);
+  await speak(xml, config, message);
   xml.hangup();
   return xml.toString();
 }
@@ -141,13 +145,14 @@ export async function callNow(config, store, now = Date.now()) {
   return requestCall(config, store, 'test', claimed);
 }
 
-export async function arm(queue, config, store, kind, starts, now = Date.now()) {
+export async function arm(queue, config, store, kind, starts, now = Date.now(), expected) {
   const alarm = {
     id: randomUUID(), starts, start: starts[0], count: kind === 'test' ? 1 : 6,
     spacing: 5, status: 'scheduled', attempt: 0
   };
   // Commit only after every attempt is accepted. Orphan messages cannot dial.
   const { revision, data } = await store.get(kind);
+  if (expected && expected.revision !== revision) throw new RangeError('Schedule changed. Review it again.');
   if (kind === 'test' && data?.status !== 'awake') checkTest(data, now);
   await schedule(queue, config, kind, alarm, now);
   await store.put(kind, alarm, revision);
@@ -181,6 +186,8 @@ export async function deliver(config, store, job, now = Date.now()) {
 async function requestCall(config, store, kind, { id, start, attempt }) {
   const stillCurrent = current => current?.id === id && current.start === start &&
     current.status === 'dialing' && current.attempt === attempt;
+  const twiml = await wakePrompt(config, kind, id, attempt);
+  const voice = twiml.includes('<Play>') ? 'Marin' : 'Backup voice';
   if (!stillCurrent((await store.get(kind)).data)) return;
   // Claim before creating the paid call. Never blindly retry a network timeout
   // that may have placed a call. The next distinct attempt remains scheduled.
@@ -188,7 +195,7 @@ async function requestCall(config, store, kind, { id, start, attempt }) {
   try {
     const call = await store.client.calls.create({
       from: config.from, to: config.owner, timeout: 30, timeLimit: 75,
-      twiml: wakePrompt(config, kind, id, attempt)
+      twiml, record: false
     });
     sid = call.sid;
   } catch (error) {
@@ -196,5 +203,5 @@ async function requestCall(config, store, kind, { id, start, attempt }) {
     console.warn('Wake-up call request failed or timed out.', failureCode);
   }
   return change(store, kind, current => stillCurrent(current) &&
-    { ...current, sid: sid || null, failureCode, status: sid ? 'requested' : 'failed' });
+    { ...current, sid: sid || null, voice, failureCode, status: sid ? 'requested' : 'failed' });
 }

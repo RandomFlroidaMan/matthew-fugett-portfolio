@@ -3,7 +3,7 @@ const date = ms => new Date(ms).toLocaleString('en-US', {
   timeZone: 'America/New_York', weekday: 'short', month: 'short', day: 'numeric',
   hour: 'numeric', minute: '2-digit'
 });
-let key, state, starts, active, transcript;
+let key, state, starts, active, transcript, turnCount;
 
 async function api(action, options = {}) {
   const response = await fetch('/api/desk', {
@@ -22,7 +22,7 @@ function task(fn) {
     if (busy) return;
     busy = true;
     $('notice').textContent = '';
-    const controls = document.querySelectorAll('button:not(#lock), input, select');
+    const controls = document.querySelectorAll('button:not(#lock), input, select, textarea');
     controls.forEach(el => el.disabled = true);
     try {
       await fn();
@@ -59,7 +59,7 @@ function describe(alarm, name) {
         ? 'Test · Due now. Refresh in a few seconds to check delivery.'
         : 'Test · Past due. No call request confirmed. Check Vercel Queues.';
     }
-    return 'Test · ' + last + ' · ' + date(alarm.start) +
+    return 'Test · ' + last + (alarm.voice ? ' · ' + alarm.voice : '') + ' · ' + date(alarm.start) +
       (alarm.status === 'requested' ? '. Say “I’m up” or press 1, then refresh.' : '');
   }
   const next = alarm.starts.flatMap(ms => Array.from({ length: 6 }, (_, i) =>
@@ -76,8 +76,8 @@ async function refresh() {
   $('testState').textContent = describe(state.test, 'Test');
   $('stop').hidden = !state.morning || state.morning.status === 'off';
   $('stopTest').hidden = state.test?.status !== 'scheduled';
-  $('saving').textContent = state.saving ? 'Saving future calls' : 'Saving is off';
-  $('toggle').textContent = state.saving ? 'Stop saving calls' : 'Save my future calls';
+  $('saving').textContent = state.saving ? 'Saving incoming calls from your number' : 'Incoming chat saving is off';
+  $('toggle').textContent = state.saving ? 'Stop saving calls' : 'Save my incoming calls';
 }
 
 async function place(action) {
@@ -86,7 +86,7 @@ async function place(action) {
     action === 'test' ? 'Place one test call in a minute?' :
     'Replace the morning schedule with up to six calls per day on these dates?\n' + starts.map(date).join('\n');
   if (!confirm(plan + '\n\nI agree to automated calls to my phone ending in ' +
-      state.suffix + '. Twilio charges apply.')) return;
+      state.suffix + '. Twilio and OpenAI charges apply.')) return;
   const options = action === 'morning' ? { ...schedule(), starts } : {};
   if (action === 'now') $('testState').textContent = 'Requesting one call from Twilio…';
   try {
@@ -99,27 +99,46 @@ async function place(action) {
   $('state').scrollIntoView({ block: 'center' });
 }
 
+function showChat(id, turns) {
+  active = id;
+  turnCount = turns.length;
+  $('thread').hidden = false;
+  $('follow').hidden = !turnCount;
+  $('date').textContent = date(Number(id.slice(0, 13)));
+  $('copied').textContent = '';
+  transcript = turns.map(turn => turn.role + ' — ' + turn.text).join('\n\n');
+  $('turns').replaceChildren();
+  for (const { role, text } of turns) {
+    const p = document.createElement('p');
+    const name = document.createElement('strong');
+    name.textContent = role;
+    p.append(name, text);
+    if (role === 'You') p.className = 'mine';
+    $('turns').append(p);
+  }
+  if (!transcript) $('turns').textContent = 'No completed turns yet.';
+}
+
+$('follow').onsubmit = task(async () => {
+  const message = $('question').value.trim();
+  if (!message) return;
+  const { turns } = await api('continue', { id: active, message, count: turnCount });
+  showChat(active, turns);
+  $('question').value = '';
+  $('turns').lastElementChild.scrollIntoView({ block: 'center' });
+});
+
 async function history() {
   const { calls } = await api('list');
   $('calls').replaceChildren();
   if (!calls.length) $('calls').textContent = 'No calls saved yet.';
   for (const id of calls) {
     const button = document.createElement('button');
-    button.textContent = date(Number(id.slice(0, 13))) + '  ↗';
+    button.textContent = date(Number(id.slice(0, 13))) + ' · Open chat';
     button.onclick = task(async () => {
       const { turns } = await api('open', { id });
-      active = id;
-      $('thread').hidden = false;
-      $('date').textContent = date(Number(id.slice(0, 13)));
-      $('copied').textContent = '';
-      transcript = turns.map(turn => turn.role + ' — ' + turn.text).join('\n\n');
-      $('turns').replaceChildren();
-      for (const line of turns) {
-        const p = document.createElement('p');
-        p.textContent = line.role + ' — ' + line.text;
-        $('turns').append(p);
-      }
-      if (!transcript) $('turns').textContent = 'No completed turns yet.';
+      showChat(id, turns);
+      $('question').value = '';
       $('thread').scrollIntoView();
     });
     $('calls').append(button);

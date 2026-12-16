@@ -173,3 +173,30 @@ test('direct, expired, duplicate and forged SIP proofs are rejected', async () =
   assert.equal(outbound.length, 4);
   assert.equal(greetings.length, 0);
 });
+
+test('only opted-in incoming owner calls receive a signed save flag, excluding wake-ups and other callers', async t => {
+  const { privateSettings, seal } = await import('../lib/private.js');
+  const owner = settings.AEGIS_CALLERS.split(',')[0];
+  const env = { VERCEL_ENV: 'production', VERCEL_PROJECT_PRODUCTION_URL: 'voice.example.org',
+    TWILIO_ACCOUNT_SID: 'AC' + 'd'.repeat(32), TWILIO_NUMBER: '+12025550104',
+    AEGIS_ACCESS_KEY: randomBytes(24).toString('hex') };
+  Object.assign(process.env, env);
+  const config = privateSettings();
+  let enabled = false;
+  const mock = t.mock.method(globalThis, 'fetch', async url => {
+    if (url.pathname === '/v1/Services') return Response.json({ services: [
+      { sid: 'IS' + 'a'.repeat(32), unique_name: 'default' }], meta: { key: 'services' } });
+    assert(url.pathname.endsWith('_consent'));
+    return Response.json({ data: seal(config, 'consent', { enabled }) });
+  });
+  const fields = { From: owner, To: config.from, AccountSid: config.sid };
+  assert.doesNotMatch(await (await twilioCall(fields)).text(), /\.save\./);
+  enabled = true;
+  const xml = await (await twilioCall(fields)).text();
+  assert.match(xml, /\.save\./);
+  assert.match(xml, /timeLimit="275"/);
+  assert.doesNotMatch(xml, /<Record/);
+  assert.doesNotMatch(await (await twilioCall({ ...fields, From: caller })).text(), /\.save\./);
+  assert.doesNotMatch(await (await twilioCall({ ...fields, Direction: 'outbound-api' })).text(), /\.save\.|<Dial/);
+  assert.equal(mock.mock.callCount(), 4);
+});

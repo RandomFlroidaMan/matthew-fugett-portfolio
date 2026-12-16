@@ -1,5 +1,7 @@
 import { createHmac, timingSafeEqual } from 'node:crypto';
 
+export const conversationVoice = { model: 'gpt-realtime', voice: 'marin' };
+
 export function configuration(env = process.env) {
   const callers = (env.AEGIS_CALLERS || '').split(',').map(n => n.trim());
   const project = env.OPENAI_PROJECT_ID?.trim();

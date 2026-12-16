@@ -39,7 +39,10 @@ export async function readCall(store, config, id, remove = false) {
     return [];
   }
   const saved = await map.syncMapItems.list({ order: 'asc' });
-  return saved.map(({ key, data }) => unseal(config, id + '/' + key, data));
+  return saved.flatMap(({ key, data }) => {
+    const entry = unseal(config, id + '/' + key, data);
+    return entry.turns || [entry];
+  });
 }
 
 // Save completed utterances incrementally. Transcription may finish after the
@@ -94,4 +97,32 @@ export function capture(control, config, store, duration = 285000) {
     await pending;
     if (partial) console.warn('Some transcript data could not be saved.');
   });
+}
+
+// Store each follow-up and reply as one atomic item in the existing expiring map.
+// Its key sorts after the numbered voice turns. Concurrent replies to the same
+// transcript cannot overwrite one another.
+export async function followUp(store, config, body, generate) {
+  const { id, message, count } = body;
+  if (typeof id !== 'string' || !validId.test(id) || typeof message !== 'string' ||
+      !message.trim() || message.length > 1200) throw new RangeError('Check your question and try again.');
+  const turns = await readCall(store, config, id);
+  if (!turns.length || turns.length !== count) throw new RangeError('Reopen this chat to load the latest turns.');
+  const history = [];
+  let length = 0;
+  for (const turn of turns.slice().reverse()) {
+    length += turn.text.length;
+    if (length > 30000) break;
+    history.unshift({ role: turn.role === 'You' ? 'user' : 'assistant', content: turn.text });
+  }
+  const text = await generate(message.trim(), history);
+  const pair = [{ role: 'You', text: message.trim() }, { role: 'AEGIS', text }];
+  if (!text?.trim() || Buffer.byteLength(JSON.stringify(pair)) > 11000) {
+    throw new RangeError('Reply unavailable or too long. Try a shorter question.');
+  }
+  const key = 'text_' + String(count).padStart(8, '0');
+  await store.service.syncMaps(store.name(id)).syncMapItems.create({
+    key, data: seal(config, id + '/' + key, { turns: pair })
+  });
+  return { turns: [...turns, ...pair] };
 }

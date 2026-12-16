@@ -126,10 +126,10 @@ export async function storage(config, initialize = false) {
         throw error;
       }
     },
-    async put(key, data, revision) {
+    async put(key, data, revision, ttl) {
       const encrypted = seal(config, key, data);
-      if (revision == null) return docs.create({ uniqueName: name(key), data: encrypted });
-      return docs(name(key)).update({ data: encrypted, ifMatch: revision });
+      if (revision == null) return docs.create({ uniqueName: name(key), data: encrypted, ttl });
+      return docs(name(key)).update({ data: encrypted, ifMatch: revision, ttl });
     }
   };
 }

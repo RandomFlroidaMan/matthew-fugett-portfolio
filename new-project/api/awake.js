@@ -16,14 +16,14 @@ export async function answer(config, store, url, fields) {
     const { data } = await store.get(kind);
     if (!valid(data)) return null;
     const more = data.attempt < data.count;
-    if (fields.Digits === '2') return finish('The pillow wins this round. ' +
+    if (fields.Digits === '2') return finish(config, 'The pillow wins this round. ' +
       (more ? 'I’ll try again in about five minutes.' : 'That was the last call. Time to get up.'));
     if (first) return wakePrompt(config, kind, id, attempt, true);
-    return finish('I didn’t catch a confirmation. Goodbye.');
+    return finish(config, 'I didn’t catch a confirmation. Goodbye.');
   }
   const updated = await change(store, kind, alarm => valid(alarm) && { ...alarm, status: 'awake' });
   if (!updated) return null;
-  return finish(kind === 'test' ? 'I heard you. Your wake-up test worked.' :
+  return finish(config, kind === 'test' ? 'I heard you. Your wake-up test worked.' :
     'Got it. You’re up. I’ve stopped this morning’s calls. Have a great day.');
 }
 

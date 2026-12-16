@@ -1,18 +1,8 @@
 import twilio from 'twilio';
-import OpenAI from 'openai';
+import { waitUntil } from '@vercel/functions';
 import { privateSettings, storage } from '../lib/private.js';
 import { replyToText } from '../lib/texting.js';
 import { rawBody } from '../lib/voice.js';
-
-async function generate(text) {
-  const client = new OpenAI({ project: process.env.OPENAI_PROJECT_ID?.trim(),
-    timeout: 5500, maxRetries: 0, logLevel: 'off' });
-  const response = await client.responses.create({
-    model: 'gpt-4.1-mini', store: false, max_output_tokens: 120, input: text,
-    instructions: 'You are AEGIS, an AI assistant. Answer the current text in under 300 characters, plain text. You cannot read history, schedule or modify alarms, access accounts, set reminders, send messages or take actions. Never claim to have done so. For alarms refer to Calls & Chats. No links, phone numbers or requests for credentials.'
-  });
-  return response.output_text;
-}
 
 export default async function sms(req, res) {
   res.setHeader('Cache-Control', 'no-store');
@@ -33,7 +23,7 @@ export default async function sms(req, res) {
   if (fields.From === config.owner && fields.NumMedia === '0' && !fields.ConversationSid &&
       !fields.GroupSid && !fields.NumParticipants && !fields.OriginalRepliedMessageSid) {
     try {
-      const reply = await replyToText(fields, config, await storage(config), generate);
+      const reply = await replyToText(fields, config, await storage(config), undefined, waitUntil);
       if (reply) xml.message(reply);
     } catch {
       return res.writeHead(503).end();

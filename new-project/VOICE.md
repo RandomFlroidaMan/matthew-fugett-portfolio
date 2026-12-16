@@ -57,8 +57,8 @@ query strings. Leave the SMS settings alone.
 - A valid Twilio signature proves the request came from Twilio. Caller ID can
   still be spoofed. Keep this test conversational. Add independent user
   authentication before allowing access to private records or actions.
-- SMS and voice commands that change schedules are disabled. The assistant
-  cannot access prior calls. The compliance pages stay public.
+- Live voice cannot change schedules or access prior calls. Direct owner SMS
+  can propose schedule updates and requires confirmation. The compliance pages stay public.
 
 ## Private page and optional outbound calls
 
@@ -81,6 +81,15 @@ Twilio Sync and Twilio call logs before enabling a schedule. Keep a separate
 alarm. Voice calls, speech recognition, storage, queue and transcription usage
 may incur charges. Delivery and recognition are best effort.
 
+Incoming calls and scripted wake-ups use the OpenAI Marin voice. Only fixed
+assistant lines are rendered over Realtime and cached for playback as WAV.
+The public media route only reads those clips. If generation, script matching
+or the media check fails, Twilio reads the line with the previous voice.
+The test status identifies the introductory voice selected. No audio from
+the caller is stored. Wake-ups and tests never enter the call transcript path.
+Queued jobs stay on the deployment that accepted them. Review and replace
+existing schedules to apply a new deployment to future wake-ups.
+
 Review the proposed Tampa dates, choose Schedule calls and confirm. Each date
 has six attempts five minutes apart. Press 2 or leave the call unconfirmed to
 keep the remaining attempts. Acknowledgement ends only that morning. Stop all
@@ -90,11 +99,14 @@ jobs over one minute behind are skipped. Requests are claimed before dialing,
 so a network failure can skip an attempt. The test and latest schedule state
 are replaced on the next test or schedule.
 
-Choose Save my future calls only with consent from everyone present. Calls
+Choose Save my incoming calls only with consent from everyone present. Calls
 with saving enabled have a 275-second SIP limit within the 300-second worker
 budget. Twilio Sync holds encrypted transcripts for 30 days. A dropped control
 connection or abrupt hangup can cause incomplete transcripts. Use Refresh
-history, open a call, and Copy for ChatGPT to paste it manually. Deleting the
+history and open a call. Continue this chat sends up to 30,000 characters of
+recent context to OpenAI and appends the exchange to the same encrypted map
+with its original expiration date. Copy for ChatGPT exports the conversation
+for manual pasting. The API cannot add a chat to the ChatGPT sidebar. Deleting the
 AEGIS copy does not delete exports. Saving will not recover older calls.
 
 Stop schedules and delete or export transcripts before changing the access
@@ -124,11 +136,25 @@ The private page can turn replies off. Keep Twilio opt-out handling enabled.
 Twilio may intercept reserved keywords before they reach AEGIS.
 
 Only direct plain-text messages from the enrolled owner are supported.
-Use a separate individual conversation. Group chats, MMS, scheduled texts
-and automatic call summaries are unsupported. The app does not copy SMS
-content into history or send prior calls to the text model. Ordinary text
-questions go to OpenAI for a single response with storage disabled. Twilio
-and OpenAI can retain operational records under their own policies.
+The SMS worker acknowledges the webhook and uses Vercel waitUntil to send
+a reply via the approved service. It checks enrollment again before sending.
+Long responses can be billed as multiple SMS segments. Group chats, MMS,
+scheduled texts and automatic call summaries are unsupported.
+
+SMS and private chat follow-ups use GPT-5.4 through OpenAI Responses with
+storage disabled. For model access errors the app tries GPT-4.1 mini.
+SMS context is separate from call history. Up to six exchanges fit in an
+encrypted Sync document with a 24-hour inactivity expiration. Text FORGET
+to clear the context and pending changes. Providers can retain operational
+records under their policies.
+
+Text ALARM for current status or ask for a wake-up by date and Tampa time.
+A schedule replaces all future mornings. STOP MORNINGS proposes stopping the
+entire schedule. Reply with the exact CONFIRM code within five minutes.
+The backend checks the enrollment, time and previous schedule revision.
+Any new proposal replaces the previous one. The model cannot commit
+changes, select a recipient, or access other settings. STOP alone is SMS
+opt-out and does not cancel wake-ups. Verify changes on the dashboard.
 
 ## Local verification
 

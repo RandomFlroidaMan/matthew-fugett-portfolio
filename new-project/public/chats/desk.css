@@ -26,3 +26,8 @@ h2 { margin-right:auto; }
 #turns p { background:#f2f6f4; padding:.8rem; border-radius:.7rem; }
 #calls button { width:100%; text-align:left; margin-top:.4rem; }
 #stop,#delete { color:#963818; }
+#turns p { max-width:85%; border-bottom-left-radius:.1rem; }
+#turns strong { display:block; color:var(--accent); font-size:.75rem; margin-bottom:.25rem; }
+#turns .mine { margin-left:auto; background:#e1efec; border-radius:.7rem .7rem .1rem .7rem; }
+#follow { margin:1rem 0; border:0; padding:0; }
+#question { width:100%; box-sizing:border-box; padding:.65rem; font:inherit; resize:vertical; border:1px solid #b5ccc6; border-radius:.55rem; }

@@ -1,12 +1,12 @@
 import { privateSettings } from '../lib/private.js';
 import OpenAI from 'openai';
 import { greetCaller } from '../lib/greeting.js';
-import { authorizedInvite, configuration, rawBody } from '../lib/voice.js';
+import { authorizedInvite, configuration, conversationVoice, rawBody } from '../lib/voice.js';
 
 const session = {
   type: 'realtime',
-  model: 'gpt-realtime',
-  audio: { output: { voice: 'marin' } },
+  model: conversationVoice.model,
+  audio: { output: { voice: conversationVoice.voice } },
   max_output_tokens: 450,
   instructions: [
     'You are Aegis, a private AI assistant on a phone call. If you have not yet greeted the caller, introduce yourself briefly as an AI. Never repeat the introduction.',
