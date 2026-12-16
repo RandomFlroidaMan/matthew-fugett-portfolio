@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="robots" content="noindex,nofollow">
-  <title>AEGIS · Calls</title>
+  <title>AEGIS · Calls, chats &amp; mail</title>
   <link rel="stylesheet" href="/aegis.css">
   <link rel="stylesheet" href="/chats/desk.css">
   <script type="module" src="/chats/desk.js"></script>
@@ -34,7 +34,7 @@
       <path fill="#215959" d="M0 120Q165 165 308 124T600 152V165H0Z"/>
       <path fill="#0a393d" d="M0 113Q240 184 467 144T600 115V165H0Z"/>
     </svg>
-    <h1>Calls &amp; chats</h1>
+    <h1>Calls, chats &amp; mail</h1>
   </div>
   <p role="status" id="notice"></p>
   <form id="login">
@@ -43,6 +43,59 @@
     <button class="primary">Unlock</button>
   </form>
   <div id="desk" hidden>
+    <section id="mail">
+      <div class="row"><h2>Read-only email</h2><button id="mailCheck">Check setup</button></div>
+      <small>Anyone with your AEGIS key can open both inboxes. Opening a message preserves its read status. Email stays out of calls, texts and AI chats.</small>
+      <p id="mailResult" role="status"></p>
+      <div class="mailbox" id="microsoft">
+        <h3>Microsoft 365</h3>
+        <p role="status">Check setup to see the connection status.</p>
+        <div class="row">
+          <button class="primary connect" hidden>Connect Microsoft 365</button>
+          <button class="inbox" hidden>Read inbox</button>
+          <button class="unlink" hidden>Disconnect</button>
+        </div>
+        <details>
+          <summary>Microsoft setup</summary>
+          <ol>
+            <li>Open <a href="https://entra.microsoft.com/#view/Microsoft_AAD_RegisteredApps/ApplicationsListBlade" target="_blank" rel="noreferrer">Entra app registrations</a> and select <strong>New registration</strong>. Use a dedicated app named AEGIS Mail. For a work account, get IT approval first and choose your organization only.</li>
+            <li>Select <strong>Web</strong> for the redirect URI, paste the address below and register.
+              <code></code><button class="copyUri">Copy redirect URI</button>
+            </li>
+            <li>In <strong>API permissions</strong>, remove the default User.Read permission. Add <strong>Microsoft Graph → Delegated permissions → Mail.Read</strong>. Use only this mail permission. Your organization may require administrator approval.</li>
+            <li>Copy the Application (client) ID and Directory (tenant) ID from Overview. In <strong>Certificates &amp; secrets</strong>, create a client secret and copy the <strong>Value</strong>.</li>
+            <li>In Vercel Production save <b>MICROSOFT_CLIENT_ID</b>, <b>MICROSOFT_TENANT_ID</b> and <b>MICROSOFT_CLIENT_SECRET</b>. For a personal Microsoft account choose personal accounts and use <b>consumers</b> as the tenant.</li>
+          </ol>
+        </details>
+        <div class="letters"></div>
+      </div>
+      <div class="mailbox" id="gmail">
+        <h3>Personal Gmail</h3>
+        <p role="status">Check setup to see the connection status.</p>
+        <div class="row">
+          <button class="primary connect" hidden>Connect Gmail</button>
+          <button class="inbox" hidden>Read inbox</button>
+          <button class="unlink" hidden>Disconnect</button>
+        </div>
+        <details>
+          <summary>Gmail setup</summary>
+          <ol>
+            <li>In <a href="https://console.cloud.google.com/projectcreate" target="_blank" rel="noreferrer">Google Cloud</a>, create a project named AEGIS Mail. Select it and <a href="https://console.cloud.google.com/apis/library/gmail.googleapis.com" target="_blank" rel="noreferrer">enable the Gmail API</a>.</li>
+            <li>Open <a href="https://console.cloud.google.com/auth/overview" target="_blank" rel="noreferrer">Google Auth Platform</a>. Complete branding, select <strong>External</strong>, and add your personal Gmail account under <strong>Audience → Test users</strong>. In <strong>Data Access</strong> add only <b>https://www.googleapis.com/auth/gmail.readonly</b>.</li>
+            <li>Under <strong>Clients → Create client</strong>, choose <strong>Web application</strong>. Paste the address below into <strong>Authorized redirect URIs</strong> and create the client.
+              <code></code><button class="copyUri">Copy redirect URI</button>
+            </li>
+            <li>Save the client ID and secret as <b>GOOGLE_CLIENT_ID</b> and <b>GOOGLE_CLIENT_SECRET</b> in Vercel Production. Google testing mode usually requires reconnecting after seven days.</li>
+          </ol>
+        </details>
+        <div class="letters"></div>
+      </div>
+      <details id="deployHelp">
+        <summary>Where to save the settings</summary>
+        <p>Open the AEGIS project in <a href="https://vercel.com/dashboard" target="_blank" rel="noreferrer">Vercel</a>. Go to Settings → Environment Variables and select Production. Use Secret for each client secret. Save both sets and redeploy the latest production build once. Return here, refresh, unlock and select Check setup.</p>
+      </details>
+      <small>These permissions allow reading all mail. AEGIS displays the latest 10 inbox messages and stores an encrypted sign-in grant in Twilio Sync for future access. AEGIS does not save email content. Select only accounts you are allowed to connect. <a href="/privacy/">Privacy</a></small>
+    </section>
     <section>
       <div class="row"><h2>Wake-up calls</h2><button id="refresh">Refresh</button></div>
       <p id="phone"></p>

@@ -31,3 +31,14 @@ h2 { margin-right:auto; }
 #turns .mine { margin-left:auto; background:#e1efec; border-radius:.7rem .7rem .1rem .7rem; }
 #follow { margin:1rem 0; border:0; padding:0; }
 #question { width:100%; box-sizing:border-box; padding:.65rem; font:inherit; resize:vertical; border:1px solid #b5ccc6; border-radius:.55rem; }
+.mailbox { border-top:1px solid #d5e1db; padding:.85rem 0; overflow-wrap:anywhere; }
+.mailbox h3,.mailbox p { margin:0 0 .4rem; }
+.mailbox h3 { color:var(--ink); font-size:1rem; }
+#mail summary { color:var(--accent); cursor:pointer; font-size:.88rem; font-weight:600; }
+#mail details { margin:.65rem 0; }
+#mail details[open] { background:#f3f7f5; padding:.8rem; border-radius:.6rem; }
+#mail ol { margin:.7rem 0 0; font-size:.88rem; }
+#mail code { display:block; margin:.6rem 0; padding:.55rem; background:white; user-select:all; }
+#mail .letters button { width:100%; text-align:left; margin-top:.45rem; overflow-wrap:anywhere; }
+#mail .letters small { margin:.25rem 0 0; font-weight:400; }
+.letters div { white-space:pre-wrap; font-size:.9rem; max-height:24rem; overflow:auto; padding:.8rem; }

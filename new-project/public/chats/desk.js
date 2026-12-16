@@ -1,3 +1,4 @@
+import { setupMail } from './mail.js';
 const $ = id => document.getElementById(id);
 const date = ms => new Date(ms).toLocaleString('en-US', {
   timeZone: 'America/New_York', weekday: 'short', month: 'short', day: 'numeric',
@@ -144,14 +145,14 @@ async function history() {
     $('calls').append(button);
   }
 }
+const mail = setupMail(() => key, task);
 $('login').onsubmit = task(async () => {
   key = $('secret').value.trim();
   await refresh();
   $('login').hidden = true;
   $('secret').value = '';
   $('desk').hidden = $('lock').hidden = false;
-  await preview();
-  await history();
+  await Promise.all([mail(), preview(), history()]);
 });
 $('lock').onclick = () => location.reload();
 $('time').onchange = $('series').onchange = task(preview);
