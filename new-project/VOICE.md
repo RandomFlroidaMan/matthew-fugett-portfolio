@@ -58,7 +58,7 @@ query strings. Leave the SMS settings alone.
   still be spoofed. Keep this test conversational. Add independent user
   authentication before allowing access to private records or actions.
 - Live voice cannot change schedules or access prior calls. Direct owner SMS
-  can propose schedule updates and requires confirmation. The compliance pages stay public.
+  can update the schedule immediately. The compliance pages stay public.
 
 ## Private page and optional outbound calls
 
@@ -145,16 +145,23 @@ SMS and private chat follow-ups use GPT-5.4 through OpenAI Responses with
 storage disabled. For model access errors the app tries GPT-4.1 mini.
 SMS context is separate from call history. Up to six exchanges fit in an
 encrypted Sync document with a 24-hour inactivity expiration. Text FORGET
-to clear the context and pending changes. Providers can retain operational
+to clear the context without changing the schedule. Providers can retain operational
 records under their policies.
 
-Text ALARM for current status or ask for a wake-up by date and Tampa time.
-A schedule replaces all future mornings. STOP MORNINGS proposes stopping the
-entire schedule. Reply with the exact CONFIRM code within five minutes.
-The backend checks the enrollment, time and previous schedule revision.
-Any new proposal replaces the previous one. The model cannot commit
-changes, select a recipient, or access other settings. STOP alone is SMS
-opt-out and does not cancel wake-ups. Verify changes on the dashboard.
+Text ALARM for current status. A clear request from the enrolled owner, such
+as “Wake me tomorrow at 4 AM”, takes effect immediately in Tampa time. A
+request like “Call me at 4 AM” uses the next occurrence. A single date
+updates just that morning. A daily series through Saturday or an explicit
+full replacement replaces the entire schedule. Each morning can result in
+up to six paid calls five minutes apart. STOP MORNINGS cancels all future
+morning calls. STOP alone opts out of SMS and leaves wake-ups intact.
+
+The backend checks enrollment, validates times and uses a conditional write
+to avoid overwriting a concurrent change. It reads back the schedule before
+sending a success receipt. Old confirmation codes no longer apply. The model
+cannot select a recipient or access other settings. If a reply is missing,
+check ALARM or the dashboard before retrying. Keep a separate backup alarm.
+A saved schedule does not guarantee call delivery.
 
 ## Local verification
 

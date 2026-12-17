@@ -29,45 +29,102 @@ function setup() {
   const time = { now: Date.parse('2026-12-16T14:00Z') };
   const ask = (text, respond = assert.fail, at = 12) =>
     assistant(text, config, store, at, async () => true, respond, queue, () => time.now);
-  return { ask, store, jobs, time };
+  return { ask, store, jobs, time, queue };
 }
-const propose = async () => ({ action: 'set_mornings',
-  args: { time: '05:00', date: '2026-12-17', throughSaturday: true } });
-const confirmation = reply => reply.match(/CONFIRM [A-F0-9]{6}/)[0];
+const series = async () => ({ action: 'set_mornings',
+  args: { time: '05:00', date: '2026-12-17', throughSaturday: true, replaceAll: false } });
 
-test('one-time owner confirmation updates actual dashboard schedule; cancellation also needs confirmation', async () => {
-  const { ask, store, jobs } = setup();
-  const reply = await ask('Wake me tomorrow through Saturday at 5 am', propose);
-  assert.match(reply, /Dec 17.*5:00 AM.*Dec 19/);
-  assert.equal(jobs.length, 0);
-  assert.match(await ask('confirm invalid'), /No matching/);
-  const code = confirmation(reply);
-  assert.match(await ask(code.toLowerCase()), /Scheduled/);
-  assert.equal(jobs.length, 18);
-  assert.equal((await store.get('morning')).data.starts.length, 3);
-  assert.match(await ask(code), /No matching/);
-  assert.match(await ask('ALARM'), /Dec 17/);
-  const stop = await ask('stop mornings');
-  assert.equal((await store.get('morning')).data.status, 'scheduled');
-  await ask(confirmation(stop));
-  assert.equal((await store.get('morning')).data.status, 'off');
-  assert.equal(jobs.length, 18);
+test('the original 4 AM request schedules immediately across UTC midnight and returns a receipt', async () => {
+  const { ask, store, jobs, time } = setup();
+  time.now = Date.parse('2026-12-17T01:23Z'); // Dec 16, 8:23 PM Tampa
+  const reply = await ask('Can you call me at 4 AM');
+  assert.match(reply, /Scheduled.*Dec 17.*4:00 AM Tampa time.*six paid calls/i);
+  assert.doesNotMatch(reply, /confirm|proposal|nothing changed/i);
+  assert.deepEqual((await store.get('morning')).data.starts, [Date.parse('2026-12-17T09:00Z')]);
+  assert.equal(jobs.length, 6);
+  assert.match(await ask('Wake me up tomorrow at 4 AM'), /Already scheduled/);
+  assert.equal(jobs.length, 6);
+  assert.equal((await store.get('text_context')).data.turns[1].content, reply);
+  assert.match(await ask('ALARM'), /Dec 17.*4:00 AM/);
 });
 
-test('stale, expired, unauthorized and invented tool requests leave schedules intact', async () => {
+test('owner can edit one day in a series and stop the whole schedule without a second text', async () => {
+  const { ask, store, jobs } = setup();
+  assert.match(await ask('5 am Thu through Sat please', series), /Dec 17.*5:00 AM.*Dec 19/);
+  assert.equal(jobs.length, 18);
+  const old = (await store.get('morning')).data;
+  const reply = await ask('Wake me up at 4 AM tomorrow in Tampa');
+  assert.match(reply, /Changed.*5:00 AM.*4:00 AM.*Other mornings unchanged/);
+  const saved = (await store.get('morning')).data;
+  assert.notEqual(saved.id, old.id);
+  assert.deepEqual(saved.starts, [old.starts[0] - 3600000, ...old.starts.slice(1)]);
+  assert.match(await ask('ALARM'), /Dec 17.*4:00 AM.*Dec 18.*5:00 AM.*Dec 19.*5:00 AM/);
+  assert.match(await ask('stop mornings'), /Stopped all.*4:00 AM.*Dec 19/);
+  assert.equal((await store.get('morning')).data.status, 'off');
+  assert.match(await ask('STOP MORNINGS'), /already off/);
+  assert.match(await ask('ALARM'), /off/);
+  assert.equal(jobs.length, 36);
+});
+
+test('a clarification can complete a request without a code, and old codes never run', async () => {
   const { ask, store, jobs, time } = setup();
-  const first = confirmation(await ask('set', propose));
-  await store.put('morning', { status: 'off' });
-  assert.match(await ask(first), /changed/);
-  const expiry = confirmation(await ask('set', propose));
-  time.now += 300000;
-  assert.match(await ask(expiry), /No matching/);
-  const other = confirmation(await ask('set', propose));
-  assert.match(await ask(other, assert.fail, 13), /No matching/);
+  await store.put('text_context', { enrollment: 12, at: time.now,
+    plan: { expires: time.now + 300000, code: 'ABC123', starts: [time.now + 120000] } }, undefined, 86400);
+  assert.match(await ask('CONFIRM ABC123'), /No change/);
+  await ask('Wake me at four', async () => 'AM or PM?');
+  assert.equal(jobs.length, 0);
+  const reply = await ask('Yes, 4 AM tomorrow in Tampa', async (_, history) => {
+    assert.equal(history.at(-1).content, 'AM or PM?');
+    return { action: 'set_mornings', args: { time: '04:00', date: '2026-12-17', throughSaturday: false } };
+  });
+  assert.match(reply, /Scheduled.*4:00 AM/);
+  assert.equal(jobs.length, 6);
+  assert.equal((await store.get('text_context')).data.plan, undefined);
+});
+
+test('stale, expired, unauthorized and invented requests leave schedules intact', async () => {
+  const { ask, store, jobs, time, queue } = setup();
+  const race = async () => {
+    await store.put('morning', { status: 'off' });
+    return series();
+  };
+  assert.match(await ask('set', race), /did not overwrite/);
   assert.match(await ask('do it', async () => ({ action: 'edit_code' })), /cannot/);
   assert.match(await ask('e', async () => ({ action: 'set_mornings',
     args: { date: '2026-12-15', time: '05:00', throughSaturday: false } })), /future/);
+  const request = enrolled => assistant('Wake me at 4 am', config, store, 12, enrolled, assert.fail, queue, () => time.now);
+  assert.equal(await request(async () => false), undefined);
   assert.equal(jobs.length, 0);
+  assert.equal(await request(async () => !jobs.length), undefined);
+  assert.equal(jobs.length, 6);
+  assert.equal((await store.get('morning')).data.status, 'off');
+});
+
+test('queue failure leaves previous schedule intact and a failed readback never claims success', async () => {
+  const { ask, store, queue } = setup();
+  await ask('Wake me at 5 AM tomorrow');
+  const original = await store.get('morning');
+  const send = queue.send;
+  queue.send = async () => { throw new Error('private details'); };
+  const error = await ask('Wake me at 4 AM tomorrow');
+  assert.match(error, /Schedule unchanged/);
+  assert.doesNotMatch(error, /private details/);
+  assert.deepEqual(await store.get('morning'), original);
+  queue.send = send;
+  const put = store.put;
+  store.put = (key, ...args) => key === 'morning' ? Promise.resolve() : put(key, ...args);
+  assert.match(await ask('Wake me at 4 AM tomorrow'), /could not verify/);
+  assert.match(await ask('STOP MORNINGS'), /could not verify/);
+});
+
+test('a context write conflict does not suppress the receipt for a verified action', async () => {
+  const { ask, store } = setup();
+  const put = store.put;
+  store.put = async (key, ...args) => {
+    if (key === 'text_context') throw new Error('conflict');
+    return put(key, ...args);
+  };
+  assert.match(await ask('Call me tomorrow at 4:15 AM'), /Scheduled.*4:15 AM/);
 });
 
 test('short SMS context is bounded, expires and can be forgotten', async () => {
@@ -171,4 +228,29 @@ test('Marin renders fixed prompts using Realtime, cache serves WAV, failed playb
   assert.equal(requests.length, 1);
   mismatch = true;
   await assert.rejects(synthesize('Good morning', new OpenAI(), 2000), /unavailable/);
+});
+
+test('editing a future date during a retry leaves that wake-up intact and never re-arms an awake morning', async () => {
+  const { ask, store, jobs, time } = setup();
+  await ask('Wake me tomorrow at 5 AM through Saturday');
+  const original = await store.get('morning');
+  time.now = original.data.start + 60000;
+  assert.match(await ask('Wake me tomorrow at 6 AM'), /in progress/);
+  assert.equal(jobs.length, 18);
+  assert.deepEqual(await store.get('morning'), original);
+  await store.put('morning', { ...original.data, status: 'awake', attempt: 1 }, original.revision);
+  assert.match(await ask('Wake me tomorrow at 6 AM'), /Changed.*Dec 18.*6:00 AM/);
+  const saved = (await store.get('morning')).data;
+  assert.deepEqual(saved.starts, [original.data.starts[1] + 3600000, original.data.starts[2]]);
+  assert.equal(jobs.length, 30);
+});
+
+test('explicit full replacement reports removed mornings and keeps only the requested date', async () => {
+  const { ask, store } = setup();
+  await ask('Wake me tomorrow at 5 AM through Saturday');
+  const reply = await ask('Replace all of those with just tomorrow at 4 am', async () => ({
+    action: 'set_mornings', args: { date: '2026-12-17', time: '04:00', throughSaturday: false, replaceAll: true }
+  }));
+  assert.match(reply, /Changed.*Dec 19.*to .*Dec 17.*4:00 AM/);
+  assert.deepEqual((await store.get('morning')).data.starts, [Date.parse('2026-12-17T09:00Z')]);
 });

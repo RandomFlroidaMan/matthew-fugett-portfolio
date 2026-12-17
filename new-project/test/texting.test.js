@@ -152,3 +152,29 @@ test('deferred replies use the approved line once, persist encrypted context, an
   assert.equal(messages.length, 1);
   assert.equal((await store.get('texts')).data.enabled, false);
 });
+
+test('only the enrolled owner can cancel mornings by SMS and gets one verified receipt', async t => {
+  const { messages } = providers(t);
+  const store = await storage(cfg);
+  await store.put('texts', { enabled: true, service: mg, owner: cfg.owner, at: 42 });
+  const start = Date.now() + 3600000;
+  await store.put('morning', { id: 'active', status: 'scheduled', start, starts: [start], count: 6, spacing: 5, attempt: 0 });
+  const fields = { ...incoming, Body: 'STOP MORNINGS' };
+  const send = async input => {
+    const pending = [];
+    await replyToText(input, cfg, store, assert.fail, promise => pending.push(promise));
+    await Promise.all(pending);
+  };
+  await send({ ...fields, From: '+12025550103' });
+  await send({ ...fields, MessagingServiceSid: 'MG' + '0'.repeat(32) });
+  assert.equal((await store.get('morning')).data.status, 'scheduled');
+  assert.equal(messages.length, 0);
+  await send(fields);
+  await send(fields);
+  assert.equal((await store.get('morning')).data.status, 'off');
+  assert.equal((await store.get('texts')).data.enabled, true);
+  assert.equal(messages.length, 1);
+  assert.equal(messages[0].To, cfg.owner);
+  assert.match(messages[0].Body, /AEGIS: Stopped all morning calls.*Tampa time.*Reply STOP to unsubscribe/);
+  assert.doesNotMatch(messages[0].Body, /CONFIRM/);
+});

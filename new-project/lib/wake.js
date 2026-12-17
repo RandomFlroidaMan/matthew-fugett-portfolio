@@ -145,7 +145,7 @@ export async function callNow(config, store, now = Date.now()) {
   return requestCall(config, store, 'test', claimed);
 }
 
-export async function arm(queue, config, store, kind, starts, now = Date.now(), expected) {
+export async function arm(queue, config, store, kind, starts, now = Date.now(), expected, stillEnrolled) {
   const alarm = {
     id: randomUUID(), starts, start: starts[0], count: kind === 'test' ? 1 : 6,
     spacing: 5, status: 'scheduled', attempt: 0
@@ -155,6 +155,7 @@ export async function arm(queue, config, store, kind, starts, now = Date.now(), 
   if (expected && expected.revision !== revision) throw new RangeError('Schedule changed. Review it again.');
   if (kind === 'test' && data?.status !== 'awake') checkTest(data, now);
   await schedule(queue, config, kind, alarm, now);
+  if (stillEnrolled && !await stillEnrolled()) return;
   await store.put(kind, alarm, revision);
   return alarm;
 }
