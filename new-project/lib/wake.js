@@ -32,7 +32,7 @@ export function mornings(time, throughSaturday, now = Date.now(), firstDate) {
   } else if (time <= zone.format(now).slice(-5) || tampa(start, time) <= now + minute) start += day;
   const count = throughSaturday ? 7 - new Date(start).getUTCDay() : 1;
   const starts = Array.from({ length: count }, (_, i) => tampa(start + i * day, time));
-  if (starts.at(-1) - now > 7 * day - 90 * minute) {
+  if (starts.at(-1) - now > 13 * day) {
     throw new RangeError('Choose one morning or schedule closer to the first call.');
   }
   return starts;
@@ -104,16 +104,24 @@ export class SchedulingError extends Error {
 
 async function schedule(queue, config, kind, alarm, now) {
   const { id, count, spacing } = alarm;
-  const messages = alarm.starts.flatMap(start => Array.from({ length: count }, (_, i) => {
-    const attempt = i + 1;
-    const due = start + i * spacing * minute;
+  const maxRetention = 7 * day / 1000;
+  function message(start, attempt, delaySeconds) {
     const proof = sign(config, kind, id, start, attempt);
-    const delaySeconds = Math.max(0, Math.ceil((due - now) / 1000));
     return {
       payload: { kind, id, start, attempt, proof }, idempotencyKey: proof,
-      delaySeconds, retentionSeconds: delaySeconds + 3600
+      delaySeconds, retentionSeconds: Math.min(maxRetention, delaySeconds + 3600)
     };
-  }));
+  }
+  const messages = alarm.starts.flatMap(start => {
+    const delay = Math.max(0, Math.ceil((start - now) / 1000));
+    // Allow at least five minutes of retention after the final retry. For
+    // more distant dates a signed, non-dialing job queues that day's calls
+    // halfway through the 13-day horizon, within Vercel's seven-day limit.
+    if (delay + (count - 1) * spacing * 60 + 300 > maxRetention) {
+      return [message(start, 0, 6.5 * day / 1000)];
+    }
+    return Array.from({ length: count }, (_, i) => message(start, i + 1, delay + i * spacing * 60));
+  });
   // Publish individual delayed messages. Limit concurrent requests and keep
   // jobs inactive until the entire schedule has been accepted.
   try {
@@ -160,7 +168,7 @@ export async function arm(queue, config, store, kind, starts, now = Date.now(), 
   return alarm;
 }
 
-export async function deliver(config, store, job, now = Date.now()) {
+export async function deliver(config, store, job, now = Date.now(), queue) {
   const { kind, id, start, attempt, proof } = job || {};
   if (!['test', 'morning'].includes(kind) || typeof proof !== 'string' ||
       !matches(proof, sign(config, kind, id, start, attempt))) return;
@@ -168,6 +176,12 @@ export async function deliver(config, store, job, now = Date.now()) {
   const { data: alarm } = await store.get(kind);
   if (alarm?.id !== id || alarm.status === 'off' || attempt > alarm.count ||
       (start < alarm.start || !alarm.starts.includes(start))) return;
+  if (attempt === 0) {
+    if (kind !== 'morning' || start <= now || (alarm.start === start && alarm.status === 'awake')) return;
+    if (start - now > 6.5 * day) throw new Error('Early scheduling delivery');
+    // Re-publishing on a retry uses the same signed idempotency keys.
+    return schedule(queue, config, kind, { ...alarm, starts: [start] }, now);
+  }
   const due = start + (attempt - 1) * alarm.spacing * minute;
   if (now < due) throw new Error('Early delivery');
 

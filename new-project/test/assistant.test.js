@@ -32,7 +32,7 @@ function setup() {
   return { ask, store, jobs, time, queue };
 }
 const series = async () => ({ action: 'set_mornings',
-  args: { time: '05:00', date: '2026-12-17', throughSaturday: true, replaceAll: false } });
+  args: { entries: [17,18,19].map(d => ({ date: '2026-12-' + d, time: '05:00' })), replaceAll: false } });
 
 test('the original 4 AM request schedules immediately across UTC midnight and returns a receipt', async () => {
   const { ask, store, jobs, time } = setup();
@@ -75,7 +75,7 @@ test('a clarification can complete a request without a code, and old codes never
   assert.equal(jobs.length, 0);
   const reply = await ask('Yes, 4 AM tomorrow in Tampa', async (_, history) => {
     assert.equal(history.at(-1).content, 'AM or PM?');
-    return { action: 'set_mornings', args: { time: '04:00', date: '2026-12-17', throughSaturday: false } };
+    return { action: 'set_mornings', args: { entries: [{ time: '04:00', date: '2026-12-17' }], replaceAll: false } };
   });
   assert.match(reply, /Scheduled.*4:00 AM/);
   assert.equal(jobs.length, 6);
@@ -91,7 +91,7 @@ test('stale, expired, unauthorized and invented requests leave schedules intact'
   assert.match(await ask('set', race), /did not overwrite/);
   assert.match(await ask('do it', async () => ({ action: 'edit_code' })), /cannot/);
   assert.match(await ask('e', async () => ({ action: 'set_mornings',
-    args: { date: '2026-12-15', time: '05:00', throughSaturday: false } })), /future/);
+    args: { entries: [{ date: '2026-12-15', time: '05:00' }], replaceAll: false } })), /future/);
   const request = enrolled => assistant('Wake me at 4 am', config, store, 12, enrolled, assert.fail, queue, () => time.now);
   assert.equal(await request(async () => false), undefined);
   assert.equal(jobs.length, 0);
@@ -249,8 +249,79 @@ test('explicit full replacement reports removed mornings and keeps only the requ
   const { ask, store } = setup();
   await ask('Wake me tomorrow at 5 AM through Saturday');
   const reply = await ask('Replace all of those with just tomorrow at 4 am', async () => ({
-    action: 'set_mornings', args: { date: '2026-12-17', time: '04:00', throughSaturday: false, replaceAll: true }
+    action: 'set_mornings', args: { entries: [{ date: '2026-12-17', time: '04:00' }], replaceAll: true }
   }));
   assert.match(reply, /Changed.*Dec 19.*to .*Dec 17.*4:00 AM/);
   assert.deepEqual((await store.get('morning')).data.starts, [Date.parse('2026-12-17T09:00Z')]);
+});
+
+const fridayText = 'Set alarms for tomorrow at 5am and Monday-Friday next week at 6am';
+const weekQuestion = 'Ok and next week did you get that too?';
+const correction = 'No no no, TOMORROW 5 am. NEXT WEEK 6 am Monday through Friday.';
+const sixDates = [Date.parse('2026-12-19T10:00Z'),
+  ...[21,22,23,24,25].map(d => Date.parse('2026-12-' + d + 'T11:00Z'))];
+
+test('Friday request commits all six dates together, reads next week and handles a repeat without more jobs', async () => {
+  const { ask, store, jobs, time, queue } = setup();
+  time.now = Date.parse('2026-12-18T11:43Z');
+  const send = queue.send;
+  queue.send = async (topic, payload, options) => {
+    assert.ok(options.retentionSeconds <= 604800);
+    assert.ok(options.retentionSeconds >= options.delaySeconds + 300);
+    assert.equal(time.now + options.delaySeconds * 1000, payload.start + (payload.attempt - 1) * 300000);
+    return send(topic, payload);
+  };
+  const receipt = await ask(fridayText);
+  assert.match(receipt, /Scheduled.*Dec 19.*5:00 AM.*Dec 21.*6:00 AM.*Dec 25.*6:00 AM/);
+  const original = await store.get('morning');
+  assert.deepEqual(original.data.starts, sixDates);
+  assert.equal(jobs.length, 36);
+  const status = await ask(weekQuestion);
+  assert.match(status, /Next week.*Dec 21.*Dec 25/);
+  assert.doesNotMatch(status, /Dec 19/);
+  assert.match(await ask(correction), /Already scheduled.*Dec 25/);
+  assert.deepEqual(await store.get('morning'), original);
+  assert.equal(jobs.length, 36);
+});
+
+test('a previously partial schedule can be checked and repaired by the correction alone', async () => {
+  const { ask, store, time } = setup();
+  time.now = Date.parse('2026-12-18T11:43Z');
+  await ask('Call me tomorrow at 5 AM');
+  assert.match(await ask(weekQuestion), /No wake-up calls scheduled for next week/);
+  assert.match(await ask(correction), /Scheduled.*Dec 25/);
+  assert.deepEqual((await store.get('morning')).data.starts, sixDates);
+});
+
+test('no partial success on invalid, conflicting or omitted dates, or a late queue failure', async () => {
+  const { ask, store, time, queue, jobs } = setup();
+  time.now = Date.parse('2026-12-18T11:43Z');
+  await ask('Call me tomorrow at 5 AM');
+  const saved = await store.get('morning');
+  const one = { date: '2026-12-19', time: '05:00' };
+  const parsed = entries => async () => ({ action: 'set_mornings', args: { entries, replaceAll: false } });
+  assert.match(await ask('Please handle tomorrow 5am and next week Mon-Fri 6am', parsed([one])), /Nothing changed/);
+  assert.match(await ask('Try both times', parsed([one, { ...one, time: '06:00' }])), /Nothing changed/);
+  assert.match(await ask('Try those days', parsed([one, { ...one, date: '2027-01-27' }])), /No change/);
+  assert.equal(jobs.length, 6);
+  const send = queue.send;
+  queue.send = async (topic, payload) => {
+    if (payload.start === sixDates.at(-1)) throw new Error('queue unavailable');
+    return send(topic, payload);
+  };
+  assert.match(await ask(fridayText), /Schedule unchanged/);
+  assert.deepEqual(await store.get('morning'), saved);
+});
+
+test('model entries support multiple times, preserve unrelated dates and use Tampa DST', async () => {
+  const { ask, time, store } = setup();
+  time.now = Date.parse('2026-03-06T11:43Z');
+  await ask('Call me tomorrow at 5 am');
+  await ask('Also do Sunday at six and next Wednesday at seven', async () => ({
+    action: 'set_mornings', args: { entries: [
+      { date: '2026-03-11', time: '07:00' }, { date: '2026-03-08', time: '06:00' }
+    ], replaceAll: false }
+  }));
+  assert.deepEqual((await store.get('morning')).data.starts,
+    ['2026-03-07T10:00Z','2026-03-08T10:00Z','2026-03-11T11:00Z'].map(Date.parse));
 });

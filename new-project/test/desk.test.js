@@ -309,3 +309,37 @@ test('an existing default Sync service keeps its documents and never creates a n
   });
   assert.equal((await (await storage(config, true)).get('morning')).data, null);
 });
+
+test('a distant morning is staged with a signed job and becomes six bounded, deduplicated attempts', async () => {
+  const { queue, store, jobs, calls } = fixture();
+  const start = now + 13 * 86400000;
+  await arm(queue, config, store, 'morning', [start], now);
+  assert.equal(jobs.length, 1);
+  const stage = jobs[0];
+  assert.equal(stage.payload.attempt, 0);
+  const when = now + stage.delaySeconds * 1000;
+  await deliver(config, store, { ...stage.payload, proof: 'tampered' }, when, queue);
+  assert.equal(jobs.length, 1);
+  await deliver(config, store, stage.payload, when, queue);
+  assert.equal(calls.length, 0);
+  assert.equal(jobs.length, 7);
+  for (const [i, job] of jobs.slice(1).entries()) {
+    assert.equal(job.payload.attempt, i+1);
+    assert.equal(when + job.delaySeconds * 1000, start + i * 300000);
+    assert.ok(job.retentionSeconds <= 604800 && job.delaySeconds < job.retentionSeconds);
+  }
+  await deliver(config, store, stage.payload, when, queue);
+  assert.deepEqual(jobs.slice(1, 7).map(j => j.idempotencyKey), jobs.slice(7).map(j => j.idempotencyKey));
+  await deliver(config, store, jobs[1].payload, start);
+  await deliver(config, store, jobs[7].payload, start);
+  assert.equal(calls.length, 1);
+});
+
+test('a canceled distant schedule cannot enqueue paid attempts', async () => {
+  const { queue, store, jobs, calls } = fixture();
+  await arm(queue, config, store, 'morning', [now + 10 * 86400000], now);
+  await manage({ action: 'stop', kind: 'morning' }, config, store, queue);
+  await deliver(config, store, jobs[0].payload, now + jobs[0].delaySeconds * 1000, queue);
+  assert.equal(jobs.length, 1);
+  assert.equal(calls.length, 0);
+});

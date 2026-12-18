@@ -63,11 +63,14 @@ function describe(alarm, name) {
     return 'Test · ' + last + (alarm.voice ? ' · ' + alarm.voice : '') + ' · ' + date(alarm.start) +
       (alarm.status === 'requested' ? '. Say “I’m up” or press 1, then refresh.' : '');
   }
+  const now = Date.now();
   const next = alarm.starts.flatMap(ms => Array.from({ length: 6 }, (_, i) =>
     (ms === alarm.start && (alarm.status === 'awake' || i < alarm.attempt)) || ms < alarm.start
-      ? 0 : ms + i * 300000)).find(ms => ms > Date.now());
+      ? 0 : ms + i * 300000)).find(ms => ms > now);
+  const later = alarm.starts.filter(ms => ms > next);
+  const upcoming = later.length ? ' · Then ' + later.map(date).join(' · ') : '';
   return name + ' · ' + last + (alarm.attempt ? ' · ' + date(alarm.start) + ' · attempt ' + alarm.attempt : '') +
-    (next ? ' · Next ' + date(next) + (alarm.starts.length > 1 ? ' · Ends ' + date(alarm.starts.at(-1)) : '')
+    (next ? ' · Next ' + date(next) + upcoming
       : ' · No more scheduled calls');
 }
 async function refresh() {

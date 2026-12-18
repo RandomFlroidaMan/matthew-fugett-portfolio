@@ -1,5 +1,6 @@
 import OpenAI from 'openai';
 import { QueueClient } from '@vercel/queue';
+import { day, multiCommand, nextMonday, requestedStarts, statusQuery } from './alarm-text.js';
 import { arm, mornings, SchedulingError } from './wake.js';
 
 const zone = 'America/New_York';
@@ -16,11 +17,15 @@ function tool(name, description, properties = {}) {
 const tools = [
   tool('alarm_status', 'Read the current wake-up schedule.'),
   tool('stop_mornings', 'Stop ALL scheduled morning calls immediately. Use only for clear cancellation of the whole schedule.'),
-  tool('set_mornings', 'Schedule or update one wake-up date immediately, or replace the schedule with daily calls through Saturday.', {
-    date: { type: 'string', description: 'First local date YYYY-MM-DD, Tampa.' },
-    time: { type: 'string', description: 'Local 24-hour HH:MM.' },
-    replaceAll: { type: 'boolean', description: 'True only for an explicit request to replace the entire schedule. Otherwise preserve other dates.' },
-    throughSaturday: { type: 'boolean', description: 'Only true when requested. Otherwise schedule once.' }
+  tool('set_mornings', 'Set all requested Tampa wake-ups together in one call. Include every date, with at most one time per date.', {
+    entries: { type: 'array', items: {
+      type: 'object', additionalProperties: false, required: ['date', 'time'],
+      properties: {
+        date: { type: 'string', description: 'Tampa calendar date YYYY-MM-DD.' },
+        time: { type: 'string', description: 'Tampa time in 24-hour HH:MM.' }
+      }
+    } },
+    replaceAll: { type: 'boolean', description: 'True only for explicit whole-schedule replacement or the daily-through-Saturday preset. Preserve unrelated mornings otherwise.' }
   })
 ];
 
@@ -62,7 +67,9 @@ export async function generate(text, history, now, alarm) {
       'For a time with AM/PM and no date use the next occurrence once. For a time change without a date use the next scheduled morning. Preserve other dates unless explicitly replacing the schedule.',
       'For an unsupported request explain the limitation. Ask only for missing details. Never report a change yourself. The app sends a receipt after checking storage.',
       'Current schedule: ' + scheduleText(alarm, now),
-      'No access to other data, calls, calendars or code. One morning or daily through Saturday only, within the next week.',
+      'No access to other data, calls, calendars or code. Schedule up to 13 days ahead. Next week begins Monday ' + nextMonday(now) + '.',
+      'Expand every weekday range inclusively. Combine different times on different dates in one entries list. No infinite repeats. If any part is unclear or unsupported ask about it without scheduling a subset.',
+      'For a correction apply all corrected dates together. For a question about what was saved use alarm_status only. Never replay a previous request.',
       'Ask for clarification if dates, time, AM/PM or intent are unclear. Tampa local time is ' +
         new Date(now).toLocaleString('en-US', { timeZone: zone, dateStyle: 'full', timeStyle: 'short' }) + '.'
     ].join(' ')
@@ -72,7 +79,6 @@ export async function generate(text, history, now, alarm) {
   return call ? { action: call.name, args: JSON.parse(call.arguments) } : response.output_text;
 }
 
-const day = ms => new Date(ms).toLocaleDateString('sv-SE', { timeZone: zone });
 const list = starts => starts.map(date).join(' / ') + ' Tampa time';
 const same = (a, b) => a?.length === b.length && b.every((start, i) => a[i] === start);
 const limits = 'Up to six paid calls per morning, five minutes apart.';
@@ -91,7 +97,13 @@ function remaining(alarm, now) {
   });
 }
 
-function scheduleText(alarm, now) {
+function scheduleText(alarm, now, nextWeek = false) {
+  if (nextWeek) {
+    const monday = nextMonday(now);
+    const end = Date.parse(monday) + 7 * 86400000;
+    const dates = remaining(alarm, now).filter(ms => day(ms) >= monday && Date.parse(day(ms)) < end);
+    return dates.length ? 'Next week: ' + list(dates) + '.' : 'No wake-up calls scheduled for next week.';
+  }
   if (!alarm || alarm.status === 'off') return 'Morning calls are off.';
   const dates = remaining(alarm, now);
   return dates.length ? 'Next wake-up per morning: ' + list(dates) + '. ' + limits :
@@ -100,9 +112,12 @@ function scheduleText(alarm, now) {
 
 // Handle common, complete commands without depending on a model round trip.
 // A bare time or a conversational follow-up still needs the recent exchange.
-function command(text, now) {
+function command(text, now, alarmContext) {
   if (/^ALARMS?\??$/i.test(text)) return { action: 'alarm_status' };
   if (/^STOP MORNINGS$/i.test(text)) return { action: 'stop_mornings' };
+  if (statusQuery(text, alarmContext)) return { action: 'alarm_status' };
+  const multi = multiCommand(text, now, alarmContext);
+  if (multi) return multi;
   const match = /^(?:(?:can|could|would) you )?(?:please )?(?:wake me(?: up)?|call me|set (?:my |an )?alarm) (tomorrow )?(?:(?:at|for) )?(1[0-2]|[1-9])(?::([0-5]\d))?\s*([ap])\.?m\.?( tomorrow)?( (?:daily )?through saturday)?(?: in tampa)?[.!?]?$/i.exec(text);
   if (!match) return;
   const [, before, hour, minutes, meridiem, after, series] = match;
@@ -110,16 +125,20 @@ function command(text, now) {
   const time = String(h).padStart(2, '0') + ':' + (minutes || '00');
   const tomorrow = new Date(Date.parse(day(now)) + 86400000).toISOString().slice(0, 10);
   const today = new Date(now).toLocaleTimeString('en-GB', { timeZone: zone, timeStyle: 'short' });
-  return { action: 'set_mornings', args: {
-    date: before || after || time <= today ? tomorrow : day(now), time, throughSaturday: !!series
-  } };
+  const first = before || after || time <= today ? tomorrow : day(now);
+  try {
+    const entries = mornings(time, !!series, now, first).map(ms => ({ date: day(ms), time }));
+    return { action: 'set_mornings', args: { entries, replaceAll: !!series } };
+  } catch {
+    return 'No change made. Choose a valid Tampa time at least two minutes away.';
+  }
 }
 
 const ttl = 86400;
 const valid = (data, enrollment, now) => data?.enrollment === enrollment && now - data.at < ttl * 1000;
 const blocked = /https?:\/\/|www\.|(?:\d[\s().+-]*){10}|\bconfirm\s+[0-9a-f]{6}\b/i;
 
-async function update(result, current, config, store, queue, clock, enrolled) {
+async function update(result, text, current, config, store, queue, clock, enrolled) {
   const now = clock();
   const previous = remaining(current.data, now);
   if (result.action === 'stop_mornings') {
@@ -130,22 +149,19 @@ async function update(result, current, config, store, queue, clock, enrolled) {
     return 'Stopped all morning calls' + (previous.length ? ' for ' + list(previous) : '') +
       '. A call already in progress may still ring.';
   }
-  const args = result.args;
-  if (typeof args?.throughSaturday !== 'boolean' || typeof args.date !== 'string' ||
-      typeof args.time !== 'string' || (args.replaceAll !== undefined && typeof args.replaceAll !== 'boolean')) {
-    return 'No change made. Please include a date and Tampa time.';
-  }
   let requested;
   try {
-    requested = mornings(args.time, args.throughSaturday, now, args.date);
-  } catch {
-    return 'No change made. Choose a valid future Tampa time within the next week, at least two minutes away.';
+    requested = requestedStarts(result.args, text, now);
+  } catch (error) {
+    return error instanceof RangeError
+      ? 'No change made. Choose future Tampa times at least two minutes away and within 13 days.'
+      : 'Nothing changed. I could not match every date and time. Please give one time per day, including AM or PM.';
   }
 
   // A new schedule ID invalidates all old jobs. Never turn a pending retry
   // into six fresh calls or silently drop an unrelated morning in progress.
-  const replace = args.throughSaturday || args.replaceAll;
-  const keep = replace ? [] : previous.filter(ms => day(ms) !== args.date);
+  const dates = new Set(requested.map(day));
+  const keep = result.args.replaceAll ? [] : previous.filter(ms => !dates.has(day(ms)));
   if (keep.some(ms => ms <= now + 60000 || !current.data.starts.includes(ms))) {
     return 'A wake-up is in progress. Schedule unchanged. Try again after this morning’s calls finish.';
   }
@@ -155,7 +171,7 @@ async function update(result, current, config, store, queue, clock, enrolled) {
   if (!alarm) return;
   const { data } = await store.get('morning');
   if (data?.id !== alarm.id || data.status !== 'scheduled' || !same(data.starts, starts)) return uncertain;
-  const changed = previous.filter(ms => !keep.includes(ms));
+  const changed = previous.filter(ms => !keep.includes(ms) && !requested.includes(ms));
   const receipt = changed.length ? 'Changed wake-up from ' + list(changed) + ' to ' : 'Scheduled wake-up for ';
   return receipt + list(requested) + '.' + (keep.length ? ' Other mornings unchanged.' : '') + ' ' + limits;
 }
@@ -177,7 +193,8 @@ export async function assistant(text, config, store, enrollment, enrolled, respo
   }
 
   const current = await store.get('morning');
-  const result = command(text, now) ?? await respond(text, turns, now, current.data);
+  const alarmContext = /\b(?:alarms?|morning calls?|wake[- ]?ups?|call me)\b/i.test(turns.slice(-4).map(t => t.content).join(' '));
+  const result = command(text, now, alarmContext) ?? await respond(text, turns, now, current.data);
   if (!await enrolled()) return;
   let answer;
   if (typeof result === 'string') {
@@ -185,10 +202,10 @@ export async function assistant(text, config, store, enrollment, enrolled, respo
     const chars = Array.from(result.trim());
     answer = chars.length > 950 ? chars.slice(0, 910).join('') + '… Ask me to continue.' : result.trim();
   } else if (result.action === 'alarm_status') {
-    answer = scheduleText((await store.get('morning')).data, clock());
+    answer = scheduleText((await store.get('morning')).data, clock(), /\bnext week\b/i.test(text));
   } else if (result.action === 'stop_mornings' || result.action === 'set_mornings') {
     try {
-      answer = await update(result, current, config, store, queue, clock, enrolled);
+      answer = await update(result, text, current, config, store, queue, clock, enrolled);
     } catch (error) {
       if (error instanceof SchedulingError) return error.message;
       if (error instanceof RangeError || [409, 412].includes(error.status)) {

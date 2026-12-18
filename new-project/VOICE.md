@@ -94,7 +94,11 @@ Review the proposed Tampa dates, choose Schedule calls and confirm. Each date
 has six attempts five minutes apart. Press 2 or leave the call unconfirmed to
 keep the remaining attempts. Acknowledgement ends only that morning. Stop all
 mornings invalidates future jobs. A call already in flight can still ring.
-The next schedule replaces the prior one. Test calls are independent. Late
+Dashboard scheduling replaces the prior schedule. Test calls are independent.
+Vercel limits queue retention to seven days. When the final attempt would
+leave under five minutes of retention, a signed job runs after 6.5 days to
+queue that morning's six attempts. This job rechecks the active schedule ID
+and never places a call itself. A failed job can prevent those attempts. Late
 jobs over one minute behind are skipped. Requests are claimed before dialing,
 so a network failure can skip an attempt. The test and latest schedule state
 are replaced on the next test or schedule.
@@ -151,7 +155,12 @@ records under their policies.
 Text ALARM for current status. A clear request from the enrolled owner, such
 as “Wake me tomorrow at 4 AM”, takes effect immediately in Tampa time. A
 request like “Call me at 4 AM” uses the next occurrence. A single date
-updates just that morning. A daily series through Saturday or an explicit
+updates just that morning. SMS also accepts multiple dates and times in a
+single request, up to 13 days ahead with one wake-up per Tampa date. For
+example, “Set alarms for tomorrow at 5 AM and Monday-Friday next week at
+6 AM” on a Friday sets Saturday plus the following five weekdays. A question
+about next week reads the saved dates. SMS checks the entire set before
+saving. A daily series through Saturday or an explicit
 full replacement replaces the entire schedule. Each morning can result in
 up to six paid calls five minutes apart. STOP MORNINGS cancels all future
 morning calls. STOP alone opts out of SMS and leaves wake-ups intact.
