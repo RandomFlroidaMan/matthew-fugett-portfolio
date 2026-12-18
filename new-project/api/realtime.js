@@ -1,4 +1,5 @@
-import { privateSettings } from '../lib/private.js';
+import { contextGuard, voiceProject } from '../lib/projects.js';
+import { privateSettings, storage } from '../lib/private.js';
 import OpenAI from 'openai';
 import { greetCaller } from '../lib/greeting.js';
 import { authorizedInvite, configuration, conversationVoice, rawBody } from '../lib/voice.js';
@@ -13,7 +14,7 @@ const session = {
     'Sound warm, confident and naturally conversational, with light humor. Pause for the caller.',
     'Keep replies to one or two sentences unless asked for detail. Ask for clarification if audio is unclear.',
     'You can help think, plan and draft during this conversation only. You have no external tools, calendar,',
-    'SMS, future reminders, previous call history, or emergency services. Never claim you took outside actions.',
+    'SMS sending, future reminders, or emergency services. Never claim you took outside actions or know history that was not provided.',
     'Do not request passwords, verification codes, or payment information.'
   ].join(' ')
 };
@@ -45,11 +46,29 @@ export default async function realtime(req, res) {
   try {
     if (authorizedInvite(config, headers)) {
       const proof = headers.find(h => h.name?.toLowerCase() === 'x-aegis').value;
-      const history = proof.includes('.save.') && privateSettings();
+      let history = proof.includes('.save.') && privateSettings();
+      let background = '';
+      if (proof.split('.').length === 5 && history) {
+        const generation = proof.split('.')[3].slice(1);
+        let timer;
+        try {
+          const project = await Promise.race([
+            storage(history).then(store => voiceProject(store, history, generation)),
+            new Promise(resolve => { timer = setTimeout(() => resolve(null), 3500); })
+          ]);
+          if (project) {
+            history.projectTag = project.tag;
+            background = ' You have selected private project excerpts. Use these for follow-ups only. Never read them in your greeting. ' +
+              contextGuard + '\n' + JSON.stringify(project.context);
+          } else history = null;
+        } catch {
+          history = null;
+        } finally { clearTimeout(timer); }
+      }
       const options = history ? {
         ...session,
         audio: { ...session.audio, input: { transcription: { model: 'gpt-4o-mini-transcribe' } } },
-        instructions: session.instructions + ' Tell the caller in your introduction that this call is transcribed for their private history.'
+        instructions: session.instructions + ' Tell the caller in your introduction that this call is transcribed for their private history.' + background
       } : session;
       await client.realtime.calls.accept(id, options);
       try {

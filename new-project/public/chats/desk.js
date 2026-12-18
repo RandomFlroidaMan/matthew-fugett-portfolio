@@ -1,3 +1,4 @@
+import { setupProjects } from './projects.js';
 import { setupMail } from './mail.js';
 const $ = id => document.getElementById(id);
 const date = ms => new Date(ms).toLocaleString('en-US', {
@@ -133,12 +134,12 @@ $('follow').onsubmit = task(async () => {
 });
 
 async function history() {
-  const { calls } = await api('list');
+  const { calls, tags = {} } = await api('list');
   $('calls').replaceChildren();
   if (!calls.length) $('calls').textContent = 'No calls saved yet.';
   for (const id of calls) {
     const button = document.createElement('button');
-    button.textContent = date(Number(id.slice(0, 13))) + ' · Open chat';
+    button.textContent = date(Number(id.slice(0, 13))) + (tags[id] ? ' · #' + tags[id] : '') + ' · Open chat';
     button.onclick = task(async () => {
       const { turns } = await api('open', { id });
       showChat(id, turns);
@@ -148,6 +149,7 @@ async function history() {
     $('calls').append(button);
   }
 }
+setupProjects(api, task, history, () => transcript);
 const mail = setupMail(() => key, task);
 $('login').onsubmit = task(async () => {
   key = $('secret').value.trim();

@@ -1,4 +1,5 @@
 import { privateSettings, storage } from '../lib/private.js';
+import { unlock } from '../lib/projects.js';
 import twilio from 'twilio';
 import { configuration, rawBody, ticket } from '../lib/voice.js';
 
@@ -19,9 +20,11 @@ export default async function voice(req, res) {
   const params = new URLSearchParams(body);
   const fields = Object.fromEntries(params);
   const host = req.headers.host;
+  const unlocking = req.url === '/api/voice?project=1';
+  if (!unlocking && req.url !== '/api/voice') return res.writeHead(403).end();
   if (!host || !/^[a-zA-Z0-9.-]+$/.test(host) || params.size !== Object.keys(fields).length ||
       !twilio.validateRequest(config.token, req.headers['x-twilio-signature'],
-        'https://' + host + '/api/voice', fields)) {
+        'https://' + host + req.url, fields)) {
     return res.writeHead(403).end();
   }
 
@@ -30,19 +33,35 @@ export default async function voice(req, res) {
       !config.callers.includes(fields.From)) {
     response.reject({ reason: 'rejected' });
   } else {
-    let save = false;
+    let save = false, generation;
     const settings = privateSettings();
     if (settings && fields.From === settings.owner && fields.To === settings.from &&
         fields.AccountSid === settings.sid) {
       try {
-        const consent = await (await storage(settings)).get('consent');
-        save = consent.data?.enabled === true;
+        const store = await storage(settings);
+        const { data } = await store.get('consent');
+        save = data?.enabled === true;
+        if (save && data.library?.enabled) {
+          if (!unlocking) {
+            const gather = response.gather({ input: 'dtmf', numDigits: 6, timeout: 7,
+              action: settings.origin + '/api/voice?project=1', method: 'POST', actionOnEmptyResult: true });
+            gather.say('Enter your six digit project PIN, or press pound for a call without history.');
+            res.writeHead(200, { 'Content-Type': 'text/xml; charset=utf-8' });
+            return res.end(response.toString());
+          }
+          save = false;
+          if (await unlock(store, settings, data.library, fields.Digits)) {
+            generation = data.library.generation;
+            save = true;
+          } else response.say('Continuing without project memory or transcription.');
+        } else if (unlocking) save = false;
       } catch {
+        save = false;
         console.warn('History unavailable. Continuing without saving.');
       }
     }
     const sip = 'sip:' + config.project + '@sip.api.openai.com;transport=tls' +
-      '?X-Aegis=' + ticket(config, fields.CallSid, undefined, save);
+      '?X-Aegis=' + ticket(config, fields.CallSid, undefined, save, generation);
     response.dial({ answerOnBridge: true, timeLimit: save ? 275 : 300, timeout: 20 }).sip(sip);
     response.hangup();
   }

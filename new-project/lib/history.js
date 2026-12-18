@@ -16,10 +16,13 @@ export async function prepareHistory(store) {
   }
 }
 
-export async function listCalls(store) {
+export async function callIndex(store, config, limit) {
   try {
-    const items = await index(store).list({ order: 'desc' });
-    return items.map(item => item.key).filter(key => validId.test(key));
+    const items = await index(store).list({ order: 'desc', limit });
+    return items.filter(item => validId.test(item.key)).map(({ key, data }) => {
+      const tag = data?.value ? unseal(config, 'index/' + key, data).tag : null;
+      return { id: key, tag };
+    });
   } catch (error) {
     if (error.status === 404) return [];
     throw error;
@@ -59,8 +62,15 @@ export function capture(control, config, store, duration = 285000) {
   const ready = Promise.resolve(store)
     .then(async store => {
       const maps = store.service.syncMaps;
-      const map = await maps.create({ uniqueName: store.name(id), ttl });
-      await index(store).create({ key: id, data: { version: 1 }, itemTtl: ttl });
+      const tag = config.projectTag;
+      const map = await maps.create({ uniqueName: store.name(id), ...(tag ? {} : { ttl }) });
+      try {
+        const item = tag ? { data: seal(config, 'index/' + id, { tag }) } : { data: { version: 1 }, itemTtl: ttl };
+        await index(store).create({ key: id, ...item });
+      } catch (error) {
+        await maps(map.sid).remove();
+        throw error;
+      }
       return maps(map.sid).syncMapItems;
     }).catch(() => { partial = true; });
   let pending = Promise.resolve();

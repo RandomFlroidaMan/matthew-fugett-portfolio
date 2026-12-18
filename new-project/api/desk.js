@@ -1,7 +1,9 @@
 import { QueueClient } from '@vercel/queue';
 import { change, matches, checkSettings, storage } from '../lib/private.js';
 import { continueChat } from '../lib/assistant.js';
-import { followUp, listCalls, prepareHistory, readCall } from '../lib/history.js';
+import { commute } from '../lib/commute.js';
+import { projects } from '../lib/projects.js';
+import { followUp, callIndex, prepareHistory, readCall } from '../lib/history.js';
 import { texting } from '../lib/texting.js';
 import { arm, callNow, mornings, SchedulingError } from '../lib/wake.js';
 import { rawBody } from '../lib/voice.js';
@@ -44,7 +46,7 @@ export async function manage(body, config, store, queue, now = Date.now()) {
     case 'consent':
       if (typeof body.enabled !== 'boolean') break;
       if (body.enabled) await prepareHistory(store);
-      await change(store, 'consent', () => ({ enabled: body.enabled, at: now }));
+      await change(store, 'consent', old => ({ ...old, enabled: body.enabled, at: now }));
       return {};
     case 'sms-check':
     case 'sms-connect':
@@ -53,8 +55,19 @@ export async function manage(body, config, store, queue, now = Date.now()) {
       return texting(body, config, store);
     case 'continue':
       return followUp(store, config, body, continueChat);
-    case 'list':
-      return { calls: await listCalls(store) };
+    case 'commute-read':
+    case 'commute-preview':
+    case 'commute-save':
+    case 'commute-clear':
+      return commute(body, store, now);
+    case 'memory-read':
+    case 'memory-save':
+    case 'memory-settings':
+      return projects(body, config, store);
+    case 'list': {
+      const items = await callIndex(store, config);
+      return { calls: items.map(item => item.id), tags: Object.fromEntries(items.map(item => [item.id, item.tag])) };
+    }
     case 'open':
     case 'delete':
       return { turns: await readCall(store, config, body.id, body.action === 'delete') };
@@ -73,7 +86,7 @@ export default async function desk(req, res) {
     return send(401, { error: 'Check your AEGIS access key.' });
   }
   const raw = await rawBody(req);
-  if (!raw || raw.length > 8192) return send(400, {});
+  if (!raw || raw.length > 16000) return send(400, {});
   let stage = 'Reading the request';
   try {
     const body = JSON.parse(raw);

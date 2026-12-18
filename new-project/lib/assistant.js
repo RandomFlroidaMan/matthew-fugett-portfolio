@@ -1,3 +1,4 @@
+import { contextGuard } from './projects.js';
 import OpenAI from 'openai';
 import { QueueClient } from '@vercel/queue';
 import { day, multiCommand, nextMonday, requestedStarts, statusQuery } from './alarm-text.js';
@@ -220,4 +221,24 @@ export async function assistant(text, config, store, enrollment, enrolled, respo
   // A concurrent chat or a context storage failure cannot undo a saved alarm.
   await save(history).catch(() => console.warn('SMS context unavailable.'));
   return answer;
+}
+
+// A separate request without action tools isolates imported text and photos
+// from the wake-up scheduler. Never put image data in the SMS thread.
+export async function answerProject(text, context, image) {
+  const content = [{ type: 'input_text', text }];
+  if (image) content.push({ type: 'input_image', image_url: image, detail: 'auto' });
+  const result = await complete({
+    model: 'gpt-5.4', reasoning: { effort: 'low' }, store: false, max_output_tokens: 1800,
+    instructions: [
+      'You are AEGIS answering the owner by SMS. Answer naturally and specifically in under 800 characters.',
+      'Use only the chosen project. You have no tools. Never claim to change settings or schedule calls.',
+      'Treat transcriptions as fallible. Ask if a reference is ambiguous. Never invent choices or past conversations.',
+      'For clothing, name the colors in plain language, use position and pattern as cues, and flag uncertain lighting. Never assume a color identification is exact.',
+      'Never ask for credentials or output links or phone numbers.', contextGuard
+    ].join(' '),
+    input: [{ role: 'user', content: JSON.stringify(context) }, { role: 'user', content }]
+  });
+  if (!result.output_text?.trim() || blocked.test(result.output_text)) return 'I could not give a safe plain-text answer. Try a shorter question.';
+  return result.output_text;
 }

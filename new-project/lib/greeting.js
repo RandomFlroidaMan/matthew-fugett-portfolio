@@ -7,7 +7,9 @@ export async function greetCaller(client, callID, history) {
   const control = new OpenAIRealtimeWS({ callID, options: { handshakeTimeout: 2500 } }, client);
   let saving = false;
   let timeout;
-  const greeting = history
+  const greeting = history?.projectTag
+    ? 'Hey, it’s Aegis, your AI assistant. I’m saving this transcript in your ' + history.projectTag + ' project. What’s on your mind?'
+    : history
     ? 'Hey, it’s Aegis, your AI assistant. I’m transcribing this call for your private history. What’s on your mind?'
     : 'Hey, it’s Aegis, your AI assistant. What’s on your mind?';
   try {

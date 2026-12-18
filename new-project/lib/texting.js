@@ -1,5 +1,7 @@
 import { createHmac } from 'node:crypto';
-import { assistant } from './assistant.js';
+import { projectReply } from './projects.js';
+import { fetchPhoto } from './photo.js';
+import { assistant, answerProject } from './assistant.js';
 import { change } from './private.js';
 
 const confirmation = 'You are subscribed to AEGIS messages. Message frequency varies. Message and data rates may apply. Reply HELP for help or STOP to unsubscribe.';
@@ -82,13 +84,14 @@ export async function texting(body, config, store) {
 }
 
 export async function replyToText(fields, config, store, generate, defer) {
+  const media = Number(fields.NumMedia || 0);
   const keyword = fields.Body?.trim().toUpperCase() || '';
   if (fields.OptOutType === 'STOP' || /^(STOP|STOPALL|CANCEL|END|QUIT|REVOKE|OPTOUT|UNSUBSCRIBE)$/.test(keyword)) {
     await change(store, 'texts', old => old?.enabled && { ...old, enabled: false, stopped: Date.now() });
     return;
   }
   // Twilio handles its reserved commands and Advanced Opt-Out responses.
-  if (fields.OptOutType || !keyword || /^(START|UNSTOP|YES)$/.test(keyword)) return;
+  if (fields.OptOutType || (!keyword && !media) || /^(START|UNSTOP|YES)$/.test(keyword)) return;
   const { data } = await store.get('texts');
   if (!data?.enabled || fields.From !== config.owner || data.owner !== fields.From ||
       (fields.MessagingServiceSid && data.service !== fields.MessagingServiceSid)) return;
@@ -111,9 +114,17 @@ export async function replyToText(fields, config, store, generate, defer) {
   async function processText() {
     let answer;
     try {
-      answer = await assistant(fields.Body.trim().slice(0, 1600), config, store, data.at, enrolled, generate);
+      const text = (fields.Body || '').trim().slice(0, 1600);
+      if (media > 1) answer = 'Send one photo at a time.';
+      else if (media || !/^(ALARMS?\??|STOP MORNINGS|CONFIRM(?:\s+[0-9a-f]{6})?)$/i.test(text)) {
+        answer = await projectReply(text, config, store, data.at, enrolled, answerProject,
+          media ? () => fetchPhoto(config, fields) : null);
+      }
+      if (answer === undefined && !media && await enrolled()) {
+        answer = await assistant(text, config, store, data.at, enrolled, generate);
+      }
     } catch {
-      answer = 'I could not complete that request. Check Calls & chats for alarm status.';
+      answer = media ? 'I could not analyze this image. Try a single JPEG or PNG under 5 MB.' : 'I could not complete that request. Check Calls & chats for alarm status.';
     }
     if (answer && await enrolled()) return 'AEGIS: ' + answer + ' Reply STOP to unsubscribe.';
   }

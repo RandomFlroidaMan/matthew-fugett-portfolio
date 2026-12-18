@@ -19,7 +19,7 @@ const settings = {
 const sid = 'CA' + 'a'.repeat(32);
 const server = createServer((req, res) => {
   req.headers.host = 'voice.example.org';
-  return (req.url === '/api/voice' ? voice : realtime)(req, res);
+  return (req.url.startsWith('/api/voice') ? voice : realtime)(req, res);
 });
 
 const control = new WebSocketServer({ server });
@@ -61,12 +61,12 @@ after(() => {
   server.close();
 });
 
-function twilioCall(overrides = {}, signature) {
+function twilioCall(overrides = {}, signature, path = '/api/voice') {
   const fields = { CallSid: sid, From: caller, Direction: 'inbound', ...overrides };
-  return request(base + '/api/voice', {
+  return request(base + path, {
     method: 'POST', body: new URLSearchParams(fields),
     headers: { 'x-twilio-signature': signature ?? twilio.getExpectedTwilioSignature(
-      settings.TWILIO_AUTH_TOKEN, 'https://voice.example.org/api/voice', fields) }
+      settings.TWILIO_AUTH_TOKEN, 'https://voice.example.org' + path, fields) }
   });
 }
 
@@ -199,4 +199,34 @@ test('only opted-in incoming owner calls receive a signed save flag, excluding w
   assert.doesNotMatch(await (await twilioCall({ ...fields, From: caller })).text(), /\.save\./);
   assert.doesNotMatch(await (await twilioCall({ ...fields, Direction: 'outbound-api' })).text(), /\.save\.|<Dial/);
   assert.equal(mock.mock.callCount(), 4);
+});
+
+test('the signed Twilio PIN step gates the project ticket and allows private skip', async t => {
+  const { privateSettings, seal } = await import('../lib/private.js');
+  Object.assign(process.env, { VERCEL_ENV: 'production', VERCEL_PROJECT_PRODUCTION_URL: 'voice.example.org',
+    TWILIO_ACCOUNT_SID: 'AC' + 'f'.repeat(32), TWILIO_NUMBER: '+12025550104',
+    AEGIS_ACCESS_KEY: randomBytes(24).toString('hex') });
+  const config = privateSettings();
+  const generation = 'a'.repeat(24);
+  const pin = createHmac('sha256',config.signing).update('pin:124569').digest('hex');
+  const consent = seal(config,'consent',{enabled:true, library:{enabled:true,generation,pin}});
+  t.mock.method(globalThis,'fetch',async (url,opts)=>{
+    if (url.pathname === '/v1/Services') return Response.json({ services: [
+      { sid: 'IS' + 'b'.repeat(32), unique_name: 'default' }], meta: { key: 'services' } });
+    if (url.pathname.endsWith('_consent')) return Response.json({data:consent});
+    if (opts.method === 'post') return Response.json({ revision:'1' });
+    return Response.json({}, {status:404});
+  });
+  const fields = { From:config.owner,To:config.from,AccountSid:config.sid };
+  const path = '/api/voice?project=1';
+  const prompt = await (await twilioCall(fields)).text();
+  assert.match(prompt, /Gather.*project=1/);
+  assert.doesNotMatch(prompt, /<Dial/);
+  assert.equal((await twilioCall({...fields,Digits:'124569'},'bad',path)).status,403);
+  const skip = await (await twilioCall({...fields,Digits:''},undefined,path)).text();
+  assert.match(skip, /<Dial/);
+  assert.doesNotMatch(skip, /\.save\./);
+  const approved = await (await twilioCall({...fields,Digits:'124569'},undefined,path)).text();
+  assert.match(approved, /\.save\.pa{24}\./);
+  assert.doesNotMatch(approved,/124569/);
 });

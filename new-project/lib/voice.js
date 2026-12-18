@@ -16,8 +16,8 @@ export function configuration(env = process.env) {
 
 // A signed OpenAI event alone does not prove that the SIP caller came through
 // our Twilio number. Pass a short-lived proof in the SIP INVITE, without PII.
-export function ticket(config, sid, issued = Math.floor(Date.now() / 1000), save = false) {
-  const payload = issued + '.' + sid + (save ? '.save' : '');
+export function ticket(config, sid, issued = Math.floor(Date.now() / 1000), save = false, generation) {
+  const payload = issued + '.' + sid + (save ? '.save' : '') + (generation ? '.p' + generation : '');
   const mac = createHmac('sha256', config.token)
     .update('aegis.sip.v1.' + config.project + '.' + payload)
     .digest('base64url');
@@ -28,11 +28,11 @@ export function authorizedInvite(config, headers) {
   const proofs = headers.filter(h => h.name?.toLowerCase() === 'x-aegis');
   if (proofs.length !== 1) return false;
   const value = proofs[0].value;
-  if (!/^\d{10}\.CA[a-fA-F0-9]{32}(?:\.save)?\.[A-Za-z0-9_-]{43}$/.test(value)) return false;
+  if (!/^\d{10}\.CA[a-fA-F0-9]{32}(?:\.save(?:\.p[0-9a-f]{24})?)?\.[A-Za-z0-9_-]{43}$/.test(value)) return false;
   const [issued, sid] = value.split('.');
   const age = Math.floor(Date.now() / 1000) - Number(issued);
   return age >= -5 && age <= 60 &&
-    timingSafeEqual(Buffer.from(value), Buffer.from(ticket(config, sid, issued, value.includes('.save.'))));
+    timingSafeEqual(Buffer.from(value), Buffer.from(ticket(config, sid, issued, value.includes('.save.'), value.split('.').length === 5 ? value.split('.')[3].slice(1) : undefined)));
 }
 
 // Signature verification needs the unmodified bytes before JSON decoding.

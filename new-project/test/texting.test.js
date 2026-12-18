@@ -5,6 +5,7 @@ import { randomBytes } from 'node:crypto';
 import twilio from 'twilio';
 import sms from '../api/sms.js';
 import { replyToText, texting } from '../lib/texting.js';
+import { projects } from '../lib/projects.js';
 import { privateSettings, storage } from '../lib/private.js';
 
 const env = {
@@ -177,4 +178,16 @@ test('only the enrolled owner can cancel mornings by SMS and gets one verified r
   assert.equal(messages[0].To, cfg.owner);
   assert.match(messages[0].Body, /AEGIS: Stopped all morning calls.*Tampa time.*Reply STOP to unsubscribe/);
   assert.doesNotMatch(messages[0].Body, /CONFIRM/);
+});
+
+test('enrolled SMS project notes are scoped and deduplicated', async t => {
+  providers(t);
+  const store = await storage(cfg);
+  await store.put('texts', { enabled: true, service: mg, owner: cfg.owner, at: 42 });
+  await projects({ action: 'memory-settings', enabled: true, active: 'general', pin: '123456', photos: false }, cfg, store);
+  const fields = { ...incoming, Body: '#remember #outfit My boots are brown.' };
+  assert.match(await replyToText(fields, cfg, store, assert.fail), /Saved a note in #outfit/);
+  assert.equal(await replyToText(fields, cfg, store, assert.fail), undefined);
+  assert.equal((await projects({ action: 'memory-read', tag: 'outfit' }, cfg, store)).notes, 'My boots are brown.');
+  assert.equal((await projects({ action: 'memory-read', tag: 'general' }, cfg, store)).notes, '');
 });

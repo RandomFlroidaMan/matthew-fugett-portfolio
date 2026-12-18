@@ -1,4 +1,5 @@
 import { createHmac, randomUUID } from 'node:crypto';
+import { morningBrief } from './commute.js';
 import { speak } from './wake-audio.js';
 import twilio from 'twilio';
 import { change, matches } from './private.js';
@@ -55,7 +56,7 @@ const jokes = [
   'Last call. Your bed and I have agreed to see other people.'
 ];
 
-export async function wakePrompt(config, kind, id, attempt, second = false) {
+export async function wakePrompt(config, kind, id, attempt, second = false, brief = '') {
   const xml = new twilio.twiml.VoiceResponse();
   const action = config.origin + '/api/awake?alarm=' + kind + '&id=' + id +
     '&attempt=' + attempt + '&round=' + (second ? 2 : 1);
@@ -65,8 +66,12 @@ export async function wakePrompt(config, kind, id, attempt, second = false) {
   });
   const intro = kind === 'test' ? 'This is your wake-up test.' : 'Good morning. Time to get up.';
   const instructions = kind === 'test' ? 'Say I’m up, or press one to confirm.' : 'Tell me when you’re awake.';
+  const includeBrief = brief && kind === 'morning' && attempt === 1 && !second;
   await speak(gather, config, second ? 'I missed that. Say I am up, or press one for awake. Press two if the pillow is winning.' :
-    'Hey, it’s Aegis, your AI assistant. ' + intro + ' ' + jokes[attempt - 1] + ' ' + instructions, second ? 3500 : 7000);
+    'Hey, it’s Aegis, your AI assistant. ' + intro + ' ' + jokes[attempt - 1] + (includeBrief ? '' : ' ' + instructions), second ? 3500 : 7000);
+  if (includeBrief) {
+    gather.say({ voice: 'Google.en-US-Neural2-F' }, brief + ' ' + instructions);
+  }
   xml.hangup();
   return xml.toString();
 }
@@ -201,7 +206,8 @@ export async function deliver(config, store, job, now = Date.now(), queue) {
 async function requestCall(config, store, kind, { id, start, attempt }) {
   const stillCurrent = current => current?.id === id && current.start === start &&
     current.status === 'dialing' && current.attempt === attempt;
-  const twiml = await wakePrompt(config, kind, id, attempt);
+  const brief = kind === 'morning' && attempt === 1 ? await morningBrief(store, Date.now()) : '';
+  const twiml = await wakePrompt(config, kind, id, attempt, false, brief);
   const voice = twiml.includes('<Play>') ? 'Marin' : 'Backup voice';
   if (!stillCurrent((await store.get(kind)).data)) return;
   // Claim before creating the paid call. Never blindly retry a network timeout

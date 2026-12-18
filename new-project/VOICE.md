@@ -57,7 +57,7 @@ query strings. Leave the SMS settings alone.
 - A valid Twilio signature proves the request came from Twilio. Caller ID can
   still be spoofed. Keep this test conversational. Add independent user
   authentication before allowing access to private records or actions.
-- Live voice cannot change schedules or access prior calls. Direct owner SMS
+- Live voice cannot change schedules. PIN-protected project calls can use selected prior context. Direct owner SMS
   can update the schedule immediately. The compliance pages stay public.
 
 ## Private page and optional outbound calls
@@ -105,7 +105,7 @@ are replaced on the next test or schedule.
 
 Choose Save my incoming calls only with consent from everyone present. Calls
 with saving enabled have a 275-second SIP limit within the 300-second worker
-budget. Twilio Sync holds encrypted transcripts for 30 days. A dropped control
+budget. Twilio Sync holds ordinary encrypted transcripts for 30 days. A dropped control
 connection or abrupt hangup can cause incomplete transcripts. Use Refresh
 history and open a call. Continue this chat sends up to 30,000 characters of
 recent context to OpenAI and appends the exchange to the same encrypted map
@@ -139,15 +139,15 @@ access. Set request access for /v1/responses on the server key if needed.
 The private page can turn replies off. Keep Twilio opt-out handling enabled.
 Twilio may intercept reserved keywords before they reach AEGIS.
 
-Only direct plain-text messages from the enrolled owner are supported.
+Only direct messages from the enrolled owner are supported.
 The SMS worker acknowledges the webhook and uses Vercel waitUntil to send
 a reply via the approved service. It checks enrollment again before sending.
-Long responses can be billed as multiple SMS segments. Group chats, MMS,
+Long responses can be billed as multiple SMS segments. Group chats,
 scheduled texts and automatic call summaries are unsupported.
 
 SMS and private chat follow-ups use GPT-5.4 through OpenAI Responses with
 storage disabled. For model access errors the app tries GPT-4.1 mini.
-SMS context is separate from call history. Up to six exchanges fit in an
+By default SMS context is separate from call history. Up to six exchanges fit in an
 encrypted Sync document with a 24-hour inactivity expiration. Text FORGET
 to clear the context without changing the schedule. Providers can retain operational
 records under their policies.
@@ -176,3 +176,55 @@ A saved schedule does not guarantee call delivery.
 
 Run `npm ci` and `npm test` from `new-project` with Node 22 or newer.
 Tests use simulated provider requests and never place phone calls.
+
+## Opt-in projects
+
+Unlock /chats/ and open Project memory. Select a notebook or create a short tag.
+Save selected ChatGPT material as plain text, up to 6,000 characters and 10,000
+encoded bytes per notebook. Draft project note copies a short AEGIS transcript
+into the currently selected notebook editor for review. Saving creates an
+independent copy. Erase notes by saving an empty notebook. No ChatGPT sync.
+
+Turn on sharing, choose a dedicated six-digit PIN and apply settings. Enable
+call history separately with everyone’s consent. For inbound owner calls,
+Twilio collects the PIN before bridging. AEGIS stores a keyed digest. Five
+wrong attempts lock project access for the remainder of a 15-minute window.
+Press # to skip. Twilio may log digits, so never reuse a banking or device PIN.
+A short-lived signed invite binds the active settings. If project recall
+fails during setup, the voice session can proceed without saving. Check the
+greeting. Only a project greeting indicates a project session. Wake-up and
+test calls never use project memory. Ordinary history expires at 30 days.
+Project transcripts and notes are retained until manually deleted. Keep the
+access key and account settings stable, since encryption keys derive from them.
+
+The enrolled SMS owner can use all tags without the voice PIN. Text #projects,
+#remember #outfit I own a navy blazer, #outfit Which shoes go with it?, or
+#outfit FORGET. Unprefixed conversation uses the active project. Untagged
+alarm commands still use a separate assistant. Project calls and texts get
+notes, up to six recent SMS exchanges (24 hours), and the last 3,000 characters
+of each of the latest three matching calls among the last 100 saved calls.
+Changing notes resets recent text recall. No embeddings, automatic summaries
+or whole-account search. Delete individual transcripts from Private call chats.
+To pause retrieval turn off sharing. Explicitly erase notes and clear recent
+texts separately when deleting private information.
+
+For optional photos, enable MMS analysis in project settings. Send one JPEG,
+PNG or WebP up to 5 MiB with a project tag or caption. Twilio carrier limits
+may be lower. Image bytes go to OpenAI for a tool-free answer, never to Sync.
+Twilio may retain media. Colors can be unreliable under artificial light.
+
+## Optional Google Routes commute
+
+Enable Routes API on a billed Google Cloud project. Restrict a server key
+to Routes API, set quotas, save GOOGLE_ROUTES_API_KEY as a Vercel Production
+secret and redeploy. Enable using Morning commute in /chats/. Enter both
+addresses there and review the preview before saving. The preview and each
+eligible first wake-up attempt use a billable Google traffic lookup. A saved
+commute does not schedule calls. Existing queued jobs use the deployment
+that scheduled them. Create future schedules after deploying the key.
+
+The fastest current duration is rounded up and subtracted with the buffer
+from the Tampa arrival time. It is an estimate at lookup time. The dashboard
+link opens directions and Google Maps recalculates. No phone automation.
+A bounded lookup can fail without blocking the alarm. The spoken estimate
+uses Twilio speech to avoid putting personalized details in cached audio.

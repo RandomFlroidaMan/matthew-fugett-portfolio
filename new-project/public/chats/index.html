@@ -43,6 +43,65 @@
     <button class="primary">Unlock</button>
   </form>
   <div id="desk" hidden>
+    <section class="feature">
+      <details id="library">
+        <summary>Project memory <span id="memoryBadge">Set up</span></summary>
+        <p>Give calls and texts a shared notebook. Select a project for ordinary texts and incoming calls, or text a tag for one question.</p>
+        <div class="status" id="memoryStatus" role="status"></div>
+        <div id="memoryBody" hidden>
+          <label for="projectSelect">Project notebook</label>
+          <select id="projectSelect"></select>
+          <label for="projectNotes">Notes for AEGIS</label>
+          <textarea rows="5" id="projectNotes" maxlength="6000" placeholder="Paste selected ChatGPT notes, favorite outfits, or translation preferences."></textarea>
+          <small>Up to 6,000 characters. Clearing this field and saving erases the notes. ChatGPT folders do not sync automatically.</small>
+          <button id="saveNotes">Save notes</button>
+          <button id="reloadNotes">Reload</button>
+          <p role="status" id="noteResult"></p>
+          <hr>
+          <label for="projectNew">New project tag (optional)</label>
+          <input id="projectNew" type="text" maxlength="24" placeholder="e.g. garden" autocapitalize="none">
+          <small>Start with a letter. Use letters, numbers, dashes or underscores.</small>
+          <label class="choice"><input type="checkbox" id="memoryOn"> Share the selected project across calls and texts</label>
+          <label for="memoryPin">Six-digit project PIN</label>
+          <input type="password" autocomplete="new-password" id="memoryPin" maxlength="6" inputmode="numeric">
+          <small>Use a new PIN only for AEGIS. Turn on <strong>Save my incoming calls</strong> under Private call chats, then enter this PIN on the keypad. Press # to skip saving and memory.</small>
+          <label class="choice"><input type="checkbox" id="photoOn"> Allow photo questions by MMS</label>
+          <small>With memory on, PIN calls and notes stay encrypted in Twilio Sync until deleted. Only enable transcription with everyone’s permission. AEGIS sends relevant text and enabled photos to OpenAI. Your enrolled phone can access projects by text without the PIN. Turn off sharing to pause recall. Saved material remains until you delete it.</small>
+          <button id="saveLibrary" class="primary">Apply project settings</button>
+          <p id="libraryResult" role="status"></p>
+          <details class="tips"><summary>Try these texts</summary>
+            <p><strong>#outfit</strong> What shoes go with my charcoal trousers?</p>
+            <p><strong>#remember #spanish</strong> Use informal Mexican Spanish.</p>
+            <p><strong>#logos</strong> What was the second option we discussed?</p>
+            <small>Text #projects for your tags. Text #outfit FORGET to clear that project’s recent texts. Use untagged texts for alarm commands.</small>
+          </details>
+        </div>
+      </details>
+    </section>
+    <section class="feature">
+      <details id="commute">
+        <summary>Morning commute <span id="routeBadge">Set up</span></summary>
+        <p>Get a leave-by estimate on your first wake-up call before your arrival time. This does not set an alarm.</p>
+        <div class="status" id="routeStatus" role="status"></div>
+        <div id="routeBody" hidden>
+          <label for="origin">Leave from</label><input id="origin" maxlength="240" autocomplete="off">
+          <label for="destination">Work address</label><input id="destination" maxlength="240" autocomplete="off">
+          <div class="row">
+            <div><label for="arrival">Arrive by · Tampa</label><input id="arrival" type="time"></div>
+            <div><label for="buffer">Buffer in minutes</label><input id="buffer" type="number" min="0" max="180"></div>
+          </div>
+          <fieldset id="workdays"><legend>Workdays</legend></fieldset>
+          <small>Preview and enabled workday lookups send both addresses to Google Routes. Google charges may apply. Current traffic can change. Maps chooses its own route when you open directions.</small>
+          <div class="row">
+            <button id="previewRoute">Preview traffic</button>
+            <button class="primary" id="saveRoute">Enable &amp; save</button>
+            <button id="clearRoute">Turn off &amp; erase</button>
+          </div>
+          <p id="traffic" role="status"></p>
+          <a id="directions" hidden target="_blank" rel="noreferrer">Open in Google Maps</a>
+        </div>
+      </details>
+    </section>
     <section id="mail">
       <div class="row"><h2>Email</h2><button id="mailCheck">Check setup</button></div>
       <small>Anyone with your AEGIS key can open both inboxes. Microsoft 365 stays read-only. Gmail filing is optional. Opening a message preserves its read status. Email stays out of calls, texts and AI chats.</small>
@@ -149,7 +208,7 @@
       <h2>Private call chats</h2>
       <p id="saving" role="status"></p>
       <div class="row"><button id="toggle"></button><button id="reload">Refresh history</button></div>
-      <p>Each incoming conversation from your number becomes a private text chat when saving is on. Wake-up and test calls are excluded. AEGIS saves no call audio. Chats expire 30 days after the call. Speech recognition can miss words or the last turn.</p>
+      <p>Each incoming conversation from your number becomes a private text chat when saving is on. Wake-up and test calls are excluded. AEGIS saves no call audio. Ordinary chats expire after 30 days. PIN-protected project chats remain until you delete them. Speech recognition can miss words or the last turn.</p>
       <small>These chats live in AEGIS. Use Copy for ChatGPT to paste one into ChatGPT.</small>
       <div id="calls"></div>
       <div id="thread" hidden>
@@ -161,7 +220,7 @@
           <small>Send shares recent turns with OpenAI. API charges apply.</small>
           <button class="primary">Send</button>
         </form>
-        <div class="row"><button id="copy">Copy for ChatGPT</button><button id="delete">Delete</button></div>
+        <div class="row"><button id="copy">Copy for ChatGPT</button><button id="toNotes">Draft project note</button><button id="delete">Delete</button></div>
         <small id="copied" role="status"></small>
       </div>
     </section>

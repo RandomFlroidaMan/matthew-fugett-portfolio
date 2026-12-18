@@ -15,12 +15,12 @@ export default async function sms(req, res) {
   const params = new URLSearchParams(raw);
   const fields = Object.fromEntries(params);
   if (params.size !== Object.keys(fields).length || fields.AccountSid !== config.sid ||
-      fields.To !== config.from || !/^SM[a-f0-9]{32}$/i.test(fields.MessageSid) ||
+      fields.To !== config.from || !/^(?:SM|MM)[a-f0-9]{32}$/i.test(fields.MessageSid) ||
       !twilio.validateRequest(config.token, req.headers['x-twilio-signature'], config.origin + '/api/sms', fields)) {
     return res.writeHead(403).end();
   }
   const xml = new twilio.twiml.MessagingResponse();
-  if (fields.From === config.owner && fields.NumMedia === '0' && !fields.ConversationSid &&
+  if (fields.From === config.owner && (fields.NumMedia === '0' || (/^[1-9]\d?$/.test(fields.NumMedia) && fields.MediaUrl0)) && !fields.ConversationSid &&
       !fields.GroupSid && !fields.NumParticipants && !fields.OriginalRepliedMessageSid) {
     try {
       const reply = await replyToText(fields, config, await storage(config), undefined, waitUntil);
