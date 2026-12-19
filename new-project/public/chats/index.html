@@ -139,9 +139,19 @@
         <small id="filingInfo">Filing lets you move individual messages or add labels. “Should Delete” is a review label. Nothing gets deleted.</small>
         <div class="row">
           <button class="primary inbox" hidden>Read inbox</button>
+          <button id="allMail" hidden>All mail</button>
           <button data-folder="review" hidden>Should Delete</button>
           <button data-folder="bills" hidden>Bills Management</button>
         </div>
+        <form id="gmailSearch" hidden role="search">
+          <label for="mailQuery">Search all Gmail, including archived mail</label>
+          <div class="row">
+            <input id="mailQuery" type="search" maxlength="300" autocomplete="off" placeholder="Sender, subject or older_than:1y">
+            <button class="primary">Search</button>
+          </div>
+          <button type="button" id="oldPromos">Promotions older than 6 months</button>
+          <small>The shortcut skips starred and important messages. All mail and search exclude drafts, spam and trash.</small>
+        </form>
         <p role="status" id="fileResult"></p>
         <details>
           <summary>Gmail setup</summary>
@@ -167,7 +177,7 @@
         <summary>Where to save the settings</summary>
         <p>Open the AEGIS project in <a href="https://vercel.com/dashboard" target="_blank" rel="noreferrer">Vercel</a>. Go to Settings → Environment Variables and select Production. Use Secret for each client secret. Save both sets and redeploy the latest production build once. Return here, refresh, unlock and select Check setup.</p>
       </details>
-      <small>These permissions allow reading all mail. AEGIS displays the latest 10 messages in the selected folder and stores an encrypted sign-in grant in Twilio Sync for future access. AEGIS does not save email content. Select only accounts you are allowed to connect. <a href="/privacy/">Privacy</a></small>
+      <small>These permissions allow reading all mail. AEGIS shows Gmail in pages of 25 and the latest 10 Microsoft inbox messages and stores an encrypted sign-in grant in Twilio Sync for future access. AEGIS does not save email content. Select only accounts you are allowed to connect. <a href="/privacy/">Privacy</a></small>
     </section>
     <section>
       <div class="row"><h2>Wake-up calls</h2><button id="refresh">Refresh</button></div>

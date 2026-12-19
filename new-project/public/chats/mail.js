@@ -37,6 +37,8 @@ export function setupMail(getKey, task) {
       box.querySelector('code').textContent = redirect;
       box.querySelector('.connect').hidden = !configured;
       if (name === 'gmail') {
+        $('allMail').hidden = $('gmailSearch').hidden = !linked;
+        $('mailQuery').value = '';
         $('enableFiling').hidden = !configured;
         $('enableFiling').textContent = filing ? 'Reconnect filing' : 'Enable filing';
         $('enableFiling').classList.toggle('primary', !filing);
@@ -122,16 +124,96 @@ export function setupMail(getKey, task) {
       await status(name);
       $('mailResult').textContent = 'Disconnected from AEGIS.';
     });
-    async function loadFolder(folder) {
+    async function loadFolder(folder, query = '', pages = [undefined], previousTotal = null) {
+      const google = name === 'gmail';
+      const all = folder === 'all';
+      const options = { folder, ...(all && { query }) };
+      const pageToken = pages.at(-1);
+      list.setAttribute('aria-busy', 'true');
+      let page;
+      try { page = await request(name, 'inbox', { ...options, pageToken }); }
+      finally { list.removeAttribute('aria-busy'); }
+      const { messages, next } = page;
+      const filing = google && !all && !box.querySelector('[data-folder]').hidden;
+      const label = all ? (query ? 'Search results' : 'All mail') : folders[folder];
       list.replaceChildren();
-      const { messages } = await request(name, 'inbox', { folder });
-      const filing = name === 'gmail' && !box.querySelector('[data-folder]').hidden;
-      if (filing) {
+      let pager;
+      if (google) {
+        $('mailQuery').value = query;
         const title = document.createElement('h4');
-        title.textContent = folders[folder] + ' · ' + messages.length + (messages.length === 1 ? ' message' : ' messages');
+        title.setAttribute('role', 'status');
+        let total = page.total ?? previousTotal ?? (!next && !pageToken ? messages.length : null);
+        function showTitle() {
+          title.textContent = label + (total === null ? '' :
+            ' · ' + total.toLocaleString('en-US') + (total === 1 ? ' message' : ' messages'));
+        }
+        showTitle();
         list.append(title);
+        if (query) {
+          const summary = document.createElement('small');
+          summary.textContent = query;
+          list.append(summary);
+        }
+        const action = (text, handler) => {
+          const button = document.createElement('button');
+          button.textContent = text;
+          button.type = 'button';
+          button.onclick = task(handler);
+          return button;
+        };
+        const tools = document.createElement('div');
+        tools.className = 'mailTools row';
+        if (total === null) {
+          const count = action('Count matches', async () => {
+            let token, found = 0, cancelled = false;
+            const stop = document.createElement('button');
+            stop.type = 'button';
+            stop.textContent = 'Stop counting';
+            stop.onclick = () => { cancelled = true; stop.textContent = 'Stopping…'; };
+            tools.append(stop);
+            try {
+              do {
+                title.textContent = label + ' · Counting… ' + found.toLocaleString('en-US') + ' so far';
+                const chunk = await request(name, 'count', { ...options, pageToken: token });
+                if (cancelled) return;
+                found += chunk.count;
+                token = chunk.next;
+              } while (token);
+              total = found;
+              count.remove();
+            } finally { stop.remove(); showTitle(); }
+          });
+          tools.append(count);
+        }
+        if (all && query) {
+          const copySearch = action('Copy Gmail search', async () => {
+            await navigator.clipboard.writeText(query + ' -in:drafts -in:spam -in:trash');
+            copySearch.textContent = 'Search copied';
+          });
+          tools.append(copySearch);
+        }
+        list.append(tools);
+        if (all && query) {
+          const hint = document.createElement('small');
+          hint.textContent = 'For bulk cleanup, paste the search into the same account in Gmail. Review all matches before moving anything to Trash. Gmail may group messages into conversations.';
+          list.append(hint);
+        }
+        pager = () => {
+          const row = document.createElement('div');
+          row.className = 'mailTools row';
+          const text = document.createElement('small');
+          text.textContent = 'Page ' + pages.length + ' · ' + messages.length + ' shown';
+          row.append(text);
+          if (pageToken) row.append(action('Previous', () => loadFolder(folder, query, pages.slice(0, -1), total)));
+          if (next) row.append(action('Next', () => loadFolder(folder, query, [...pages, next], total)));
+          return row;
+        };
+        list.append(pager());
+        if (pages.length > 1 || list.getBoundingClientRect().top < 0) {
+          list.scrollIntoView({ block: 'start' });
+        }
       }
-      if (!messages.length) list.append('No messages in ' + folders[folder] + '.');
+      if (!messages.length && !next) list.append(query ? 'No matching mail.' : 'No messages in ' + label + '.');
       for (const message of messages) {
         const button = document.createElement('button');
         const info = document.createElement('small');
@@ -154,6 +236,13 @@ export function setupMail(getKey, task) {
         });
         list.append(button, content);
       }
+      if (google && messages.length && (pageToken || next)) list.append(pager());
+    }
+    if (name === 'gmail') {
+      $('allMail').onclick = task(() => loadFolder('all'));
+      $('gmailSearch').onsubmit = task(() => loadFolder('all', $('mailQuery').value.trim()));
+      $('oldPromos').onclick = task(() =>
+        loadFolder('all', 'category:promotions older_than:6m -is:starred -is:important'));
     }
     box.querySelector('.inbox').onclick = task(() => loadFolder('inbox'));
     for (const button of box.querySelectorAll('[data-folder]')) {

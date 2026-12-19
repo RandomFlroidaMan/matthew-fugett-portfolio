@@ -23,7 +23,7 @@ Each provider works independently. AEGIS needs its existing production dashboard
 
 Redeploy the latest production build after saving the settings. Never commit secrets or paste them in chat. Refresh /chats/, unlock, then choose Connect Microsoft 365, Connect read-only or Enable filing. Confirm the account and permissions on the provider's site. If prompted for write or send access, cancel and check the registration. The redirect returns to the locked page. Unlock and choose Read inbox. Open a non-sensitive message and confirm its read status is unchanged in your mail app. Repeat with the second account.
 
-OAuth scopes allow reading an entire mailbox. The dashboard currently lists the latest ten messages from the selected folder and displays plain text only. HTML-only messages may show a short preview. It ignores attachments, does not load images and does not feed mail into voice, text, or AI. Refresh grants are encrypted in Twilio Sync. Do not log request bodies, authorization headers, sign-in callback query strings or tokens.
+OAuth scopes allow reading an entire mailbox. The dashboard shows Gmail in pages of 25 and the latest ten messages from the Microsoft inbox. It displays plain text only. HTML-only messages may show a short preview. It ignores attachments, does not load images and does not feed mail into voice, text, or AI. Refresh grants are encrypted in Twilio Sync. Do not log request bodies, authorization headers, sign-in callback query strings or tokens.
 
 Disconnect clears the stored grant for that provider. Also revoke consent in the provider's connected apps if you want to remove access there. Disconnect before changing the AEGIS access key or phone settings because these determine storage identity and encryption. After a key loss, revoke both grants at the providers.
 
@@ -31,4 +31,13 @@ Run npm test for offline tests. These use fake accounts and do not verify actual
 
 ## Verify optional Gmail filing
 
-Use a harmless message. Open it in Read inbox, select Bills Management and confirm Add label only. Verify that it stays in Inbox. Move it from Inbox to Should Delete and verify both user labels remain, with the same read status. Open Should Delete and move it back to Inbox. The app acts only on the selected message, creates the named user labels on first use, and preserves unrelated labels. Older messages outside the ten most recent entries can be reviewed directly in Gmail. No automatic sorting, sending or deletion runs. Switching to read-only requires a new sign-in. Revoke prior grants separately in Google Account connections.
+Use a harmless message. Open it in Read inbox, select Bills Management and confirm Add label only. Verify that it stays in Inbox. Move it from Inbox to Should Delete and verify both user labels remain, with the same read status. Open Should Delete and move it back to Inbox. The app acts only on the selected message, creates the named user labels on first use, and preserves unrelated labels. No automatic sorting, sending or deletion runs. Switching to read-only requires a new sign-in. Revoke prior grants separately in Google Account connections.
+
+
+## Browse and count Gmail
+
+Read inbox and the two filing labels show Gmail's label total when available. Use Next and Previous to change pages. All mail and search include archived and sent messages and exclude drafts, spam and trash. Search accepts Gmail operators, for example `from:shop@example.org older_than:1y`. The promotion shortcut excludes starred and important messages.
+
+For large results without a label total, Count matches walks the message IDs in groups of up to 500. Stop counting abandons the count after the current batch. Incoming mail and mailbox changes while counting can affect totals. Gmail's conversation view may group multiple messages in a single thread.
+
+All mail and search are read-only. Use Copy Gmail search and paste it into the same account in Gmail to review candidates before bulk cleanup. Check for conversations containing messages you want to keep. AEGIS does not trash or delete any messages.

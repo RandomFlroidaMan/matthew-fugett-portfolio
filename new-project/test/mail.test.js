@@ -71,7 +71,11 @@ async function setup(t) {
       flags.ids = [...new Set([...flags.ids, ...addLabelIds])].filter(id => !removeLabelIds.includes(id));
       return Response.json({ id:'ab1', labelIds:flags.ids });
     }
-    if (url.pathname.endsWith('/messages')) return Response.json({ messages: [{ id: 'ab1' }] });
+    if (url.pathname.endsWith('/labels/INBOX')) return Response.json({ messagesTotal: 30017 });
+    if (url.pathname.endsWith('/messages')) {
+      if (flags.list) return Response.json(flags.list(url.searchParams));
+      return Response.json({ messages: [{ id: 'ab1' }] });
+    }
     return Response.json({ id: 'ab1', labelIds: flags.ids, internalDate: '1700000000000',
       payload: { mimeType: 'multipart/alternative', headers: [{ name: 'subject', value: 'Hello' }], parts: [
         { mimeType: 'text/html', body: { data: Buffer.from('<img src="https://example.org">').toString('base64url') } },
@@ -231,5 +235,82 @@ test('Gmail rejects arbitrary labels, stale sources, unsafe messages and unexpec
   flags.ids = ['INBOX'];
   flags.scope = filing + ' https://mail.google.com/';
   assert.equal((await change('review')).ok,false);
+  assert(calls.every(c => c.method === 'GET'));
+});
+
+test('Gmail page size is independent of inbox total and navigation forwards only the opaque cursor', async t => {
+  const { begin, flags, post, calls } = await setup(t);
+  assert.match(await (await begin('gmail')).done(), /connected$/);
+  const cursor = 'opaque/+%=&labelIds=TRASH';
+  flags.list = params => {
+    assert.deepEqual(params.getAll('labelIds'), ['INBOX']);
+    assert.equal(params.get('maxResults'), '25');
+    assert.match(params.get('fields'), /nextPageToken/);
+    assert.equal(params.has('q'), false);
+    if (params.has('pageToken')) {
+      assert.equal(params.get('pageToken'), cursor);
+      return { messages: [{ id: 'ab1' }] };
+    }
+    return { messages: Array.from({ length: 25 }, (_, i) => ({ id: 'a' + i })), nextPageToken: cursor };
+  };
+  const first = await (await post('gmail', 'inbox')).json();
+  assert.equal(first.messages.length, 25);
+  assert.equal(first.next, cursor);
+  assert.equal(first.total, 30017);
+  const last = await (await post('gmail', 'inbox', undefined, undefined, { pageToken: first.next })).json();
+  assert.equal(last.messages.length, 1);
+  assert.equal(last.next, null);
+  assert.equal(calls.filter(c => c.url.pathname.endsWith('/labels/INBOX')).length, 1);
+  assert(calls.every(c => c.method === 'GET'));
+});
+
+test('counting 30,017 Gmail matches uses bounded ID pages without reading message content', async t => {
+  const { begin, flags, post, calls } = await setup(t);
+  assert.match(await (await begin('gmail')).done(), /connected$/);
+  const query = 'from:shop@example.org older_than:1y & something';
+  flags.list = params => {
+    assert.equal(params.get('q'), query + ' -in:drafts');
+    assert.equal(params.has('labelIds'), false);
+    assert.equal(params.get('includeSpamTrash'), 'false');
+    assert.equal(params.get('maxResults'), '500');
+    const start = Number(params.get('pageToken'));
+    return {
+      messages: Array.from({ length: Math.min(500, 30017 - start) }, (_, i) => ({ id: String(start + i) })),
+      resultSizeEstimate: 201, nextPageToken: start < 30000 ? String(start + 500) : undefined
+    };
+  };
+  let total = 0, pageToken, requests = 0;
+  do {
+    const response = await post('gmail', 'count', undefined, undefined, { folder: 'all', query, pageToken });
+    assert(response.ok);
+    const chunk = await response.json();
+    assert(chunk.count <= 5000);
+    total += chunk.count;
+    pageToken = chunk.next;
+    assert(++requests <= 61);
+  } while (pageToken);
+  assert.equal(total, 30017);
+  assert.equal(calls.length, 62); // OAuth probe and 61 list calls.
+  assert(calls.every(c => c.method === 'GET' && c.url.pathname.endsWith('/messages')));
+});
+
+test('Gmail All mail includes archived messages and cannot be used as a filing source', async t => {
+  const { begin, flags, post, calls } = await setup(t);
+  flags.scope = filing;
+  assert.match(await (await begin('gmail','connect-filing')).done(), /connected$/);
+  flags.ids = undefined; // Read, archived and unlabeled.
+  const read = (action, more) => post('gmail', action, 'ab1', undefined, {folder:'all', ...more});
+  const page = await (await read('inbox')).json();
+  assert.equal(page.messages.length, 1);
+  assert.equal(page.total, null);
+  assert.equal((await (await read('open')).json()).text, 'Personal note');
+  assert.equal((await read('file', {mode:'move',destination:'review'})).ok, false);
+  for (const label of ['SPAM','TRASH','DRAFT']) {
+    flags.ids = [label];
+    assert.equal((await read('open')).ok, false);
+  }
+  for (const bad of [{query: 'a'.repeat(301)}, {pageToken:{}}, {pageToken:'a'.repeat(1025)}, {query:'abc',folder:'inbox'}]) {
+    assert.equal((await read('inbox',bad)).ok, false);
+  }
   assert(calls.every(c => c.method === 'GET'));
 });

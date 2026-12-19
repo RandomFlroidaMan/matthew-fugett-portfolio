@@ -86,6 +86,8 @@ async function read(url, access) {
   });
   if (!response.ok) {
     throw new MailError(response.status === 403 ? 'Read access denied. Check API permissions or ask your administrator.' :
+      response.status === 429 ? 'Gmail or Microsoft is limiting requests. Wait a minute and try again.' :
+      response.status === 400 ? 'Check the search or start again from the first page.' :
       response.status === 404 ? 'Message or inbox unavailable. Refresh and check the selected mailbox.' :
       'Could not read mail. Retry later or reconnect.');
   }
@@ -161,8 +163,10 @@ async function gmailWrite(path, access, body) {
 }
 
 function checkSource(msg, source) {
-  if (!source || !msg.labelIds?.includes(source) ||
-      msg.labelIds.some(label => ['SPAM', 'TRASH', 'DRAFT'].includes(label))) {
+  // A read, archived message can have no labels at all.
+  const labels = msg.labelIds ?? [];
+  if (!source || (source !== 'all' && !labels.includes(source)) ||
+      labels.some(label => ['SPAM', 'TRASH', 'DRAFT'].includes(label))) {
     throw new MailError('This message is no longer available in that folder. Refresh and try again.');
   }
 }
@@ -194,22 +198,67 @@ async function fileMessage(access, id, folder, destination, mode) {
   return { filed: true };
 }
 
-async function listFolder(provider, access, folder) {
-  if (!provider.google) {
-    const { value } = await read(inbox +
-      '?$select=id,from,subject,isRead,receivedDateTime&$top=10&$orderby=receivedDateTime%20desc', access);
-    return value.map(msg => ({
-      id: msg.id, from: msg.from?.emailAddress?.address, subject: msg.subject,
-      at: Date.parse(msg.receivedDateTime), unread: !msg.isRead
-    }));
+// Keep the page token opaque. Only Google supplies the next token, never a URL.
+async function messageIds(access, source, query, pageToken, limit) {
+  const params = new URLSearchParams({
+    maxResults: limit, fields: 'messages(id),nextPageToken', includeSpamTrash: 'false'
+  });
+  if (source === 'all') params.set('q', (query + ' -in:drafts').trim());
+  else params.set('labelIds', source);
+  if (pageToken) params.set('pageToken', pageToken);
+  const page = await read(gmail + '/messages?' + params, access);
+  const next = page.nextPageToken || null;
+  if (next && next === pageToken) throw new MailError('Gmail could not advance. Refresh the folder.');
+  return { ids: (page.messages || []).map(m => m.id), next };
+}
+
+// Count only on request. Gmail resultSizeEstimate can be far below the real
+// total. Walk ID pages in bounded chunks, without fetching message contents.
+async function countChunk(access, source, query, token) {
+  let count = 0;
+  const until = Date.now() + 7000;
+  for (let i = 0; i < 10; i++) {
+    const { ids, next } = await messageIds(access, source, query, token, 500);
+    count += ids.length;
+    token = next;
+    if (!token || Date.now() >= until) break;
   }
-  const source = folder === 'inbox' ? 'INBOX' : (await labelMap(access)).get(folder);
-  if (!source) return [];
-  const result = await read(gmail + '/messages?labelIds=' + source + '&maxResults=10&fields=messages(id)', access);
-  return Promise.all((result.messages || []).map(async ({ id }) => {
-    const message = await read(gmail + '/messages/' + encodeURIComponent(id) +
-      '?format=metadata&metadataHeaders=Subject&metadataHeaders=From', access);
-    return gmailRow(message);
+  return { count, next: token };
+}
+
+async function gmailPage(access, folder, body) {
+  const source = folder === 'all' ? 'all' : folder === 'inbox' ? 'INBOX' : (await labelMap(access)).get(folder);
+  const query = (body.query || '').trim();
+  if (body.action === 'count') {
+    return source ? countChunk(access, source, query, body.pageToken) : { count: 0, next: null };
+  }
+  if (!source) return { messages: [], total: 0, next: null };
+  // A missing label count must not block browsing with a message-only grant.
+  const [page, label] = await Promise.all([
+    messageIds(access, source, query, body.pageToken, 25),
+    source === 'all' || body.pageToken ? null :
+      read(gmail + '/labels/' + source + '?fields=messagesTotal', access).catch(() => null)
+  ]);
+  const total = Number.isSafeInteger(label?.messagesTotal) ? label.messagesTotal : null;
+  const messages = [];
+  // Stay below Gmail's concurrent request limits, even for a full page.
+  for (let i = 0; i < page.ids.length; i += 5) {
+    const rows = await Promise.all(page.ids.slice(i, i + 5).map(async id => {
+      const message = await read(gmail + '/messages/' + encodeURIComponent(id) +
+        '?format=metadata&metadataHeaders=Subject&metadataHeaders=From&fields=id,internalDate,labelIds,payload(headers)', access);
+      return gmailRow(message);
+    }));
+    messages.push(...rows);
+  }
+  return { messages, next: page.next, total };
+}
+
+async function microsoftInbox(access) {
+  const { value } = await read(inbox +
+    '?$select=id,from,subject,isRead,receivedDateTime&$top=10&$orderby=receivedDateTime%20desc', access);
+  return value.map(msg => ({
+    id: msg.id, from: msg.from?.emailAddress?.address, subject: msg.subject,
+    at: Date.parse(msg.receivedDateTime), unread: !msg.isRead
   }));
 }
 
@@ -217,7 +266,7 @@ async function openMessage(provider, access, id, folder) {
   let text;
   if (provider.google) {
     const msg = await read(gmail + '/messages/' + encodeURIComponent(id) + '?format=full', access);
-    checkSource(msg, folder === 'inbox' ? 'INBOX' : (await labelMap(access)).get(folder));
+    checkSource(msg, folder === 'all' ? 'all' : folder === 'inbox' ? 'INBOX' : (await labelMap(access)).get(folder));
     text = plain(msg.payload) || msg.snippet;
   } else {
     const msg = await read(inbox + '/' + encodeURIComponent(id) + '?$select=body,bodyPreview', access);
@@ -244,12 +293,19 @@ async function manage(config, provider, body, res) {
   if (body.action === 'connect-filing' && provider.google) {
     return start(config, { ...provider, scope: filingScope }, revision, res);
   }
-  if (!linked || !['inbox', 'open', 'file'].includes(body.action)) throw new MailError('Connect your mailbox first.');
+  const listing = body.action === 'inbox' || (body.action === 'count' && provider.google);
+  if (!linked || (!listing && !['open', 'file'].includes(body.action))) throw new MailError('Connect your mailbox first.');
   const folder = body.folder ?? 'inbox';
-  if (!folders.has(folder) || (!filing && (folder !== 'inbox' || body.action === 'file'))) {
-    throw new MailError('Enable Gmail filing first.');
+  const all = provider.google && folder === 'all' && body.action !== 'file';
+  if (!all && (!folders.has(folder) || (!filing && (folder !== 'inbox' || body.action === 'file')))) {
+    throw new MailError('Choose an available folder or enable Gmail filing.');
   }
-  if (body.action !== 'inbox' && (typeof body.id !== 'string' || !/^[A-Za-z0-9_+=-]{1,1024}$/.test(body.id))) {
+  if (body.query !== undefined && (!listing || !all || typeof body.query !== 'string' || body.query.length > 300)) {
+    throw new MailError('Search All mail using up to 300 characters.');
+  }
+  if (body.pageToken !== undefined && (!listing || !provider.google || typeof body.pageToken !== 'string' ||
+      !body.pageToken.length || body.pageToken.length > 1024)) throw new MailError('Invalid page. Refresh the folder.');
+  if (!listing && (typeof body.id !== 'string' || !/^[A-Za-z0-9_+=-]{1,1024}$/.test(body.id))) {
     throw new MailError('Invalid message.');
   }
   if (filing) provider.scope = filingScope;
@@ -260,8 +316,9 @@ async function manage(config, provider, body, res) {
   if (body.action === 'file') {
     return fileMessage(tokens.access_token, body.id, folder, body.destination, body.mode);
   }
-  return body.action === 'inbox' ? { messages: await listFolder(provider, tokens.access_token, folder) } :
-    openMessage(provider, tokens.access_token, body.id, folder);
+  if (listing) return provider.google ? gmailPage(tokens.access_token, folder, body) :
+    { messages: await microsoftInbox(tokens.access_token) };
+  return openMessage(provider, tokens.access_token, body.id, folder);
 }
 
 export function mailHandler(name) {
