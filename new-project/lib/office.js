@@ -1,4 +1,5 @@
 import { change } from './private.js';
+import { contactPhone, emailAddress, searchIphoneContacts } from './iphone-contacts.js';
 import { fileSmsMessage, folders, officeConnection, smsInbox, smsMessage, trashInboxMessage, verifySmsMail } from './mail.js';
 
 const defaults = { mail: [], calendar: 'calendar-google', zone: 'America/New_York', minutes: 30 };
@@ -42,7 +43,7 @@ const inboxCommand = /^(?:#(?:inbox|mail)(?:\s+(?:gmail|personal|work|outlook|mi
 const mailboxFrom = text => /\b(?:work|outlook|microsoft)\b/i.test(text) ? 'microsoft' :
   /\b(?:gmail|personal)\b/i.test(text) ? 'gmail' : undefined;
 const folderNames = new Map([
-  ['inbox', 'inbox'], ['should delete', 'review'], ['review', 'review'], ['check first', 'check'],
+  ['inbox', 'inbox'], ['should delete', 'review'], ['review', 'review'], ['check first', 'check'], ['needs attention', 'check'],
   ['bills management', 'bills'], ['bill management', 'bills'], ['bills', 'bills'], ['billing', 'bills']
 ]);
 const folderFrom = text => folderNames.get(clean(text, 120).toLowerCase().replace(/^the | folder$/g, ''));
@@ -103,41 +104,80 @@ const display = (instant, zone) => Number.isFinite(instant)
   ? new Intl.DateTimeFormat('en-US', { timeZone: zone, weekday: 'short', month: 'short', day: 'numeric',
     hour: 'numeric', minute: '2-digit' }).format(instant) : 'Time unavailable';
 
-const emailPattern = /^[a-z0-9.!#$%&'*+\/=?^_`{|}~-]+@[a-z0-9-]+(?:\.[a-z0-9-]+)+$/i;
+const contactAccounts = { gmail: 'calendar-google', '365': 'calendar-microsoft' };
+const contactNames = { gmail: 'Gmail', '365': 'Microsoft 365', iphone: 'iPhone' };
 
-async function lookup(google, access, name) {
-  let rows;
-  if (google) {
-    const endpoint = 'https://people.googleapis.com/v1/people:searchContacts';
-    const search = query => endpoint + '?' + new URLSearchParams({ query, readMask: 'names,emailAddresses', pageSize: '10' });
-    await providerRequest(search(''), access);
-    const result = await providerRequest(search(name), access);
-    rows = (result.results || []).map(({ person }) => ({
-      name: person?.names?.[0]?.displayName, addresses: (person?.emailAddresses || []).map(a => a.value)
-    }));
-  } else {
-    const result = await providerRequest(graph + '/contacts?' + new URLSearchParams({
-      $select: 'displayName,emailAddresses', $top: '10', $filter: "startswith(displayName,'" + name.replaceAll("'", "''") + "')"
-    }), access);
-    rows = (result.value || []).map(person => ({
-      name: person.displayName, addresses: (person.emailAddresses || []).map(a => a.address)
-    }));
-  }
-  return rows.flatMap(row => row.addresses.filter(a => emailPattern.test(a)).map(email => ({
-    name: clean(row.name, 90), email
-  }))).slice(0, 10);
+function contactRow(row, source) {
+  const name = clean(row.name, 120);
+  const emails = [...new Set(row.emails.filter(email => typeof email === 'string' && emailAddress.test(email)))].slice(0, 12);
+  const phones = [...new Set(row.phones.map(contactPhone).filter(Boolean))].slice(0, 12);
+  return name && (emails.length || phones.length) ? { name, emails, phones, source } : null;
 }
 
-async function attendees(google, access, requested) {
+async function onlineContacts(google, access, name) {
+  if (google) {
+    const endpoint = 'https://people.googleapis.com/v1/people:searchContacts';
+    const search = query => endpoint + '?' + new URLSearchParams({ query, readMask: 'names,emailAddresses,phoneNumbers', pageSize: '10' });
+    await providerRequest(search(''), access);
+    const result = await providerRequest(search(name), access);
+    const raw = result.results || [];
+    const rows = raw.map(({ person }) => contactRow({
+      name: person?.names?.[0]?.displayName, emails: (person?.emailAddresses || []).map(a => a.value),
+      phones: (person?.phoneNumbers || []).map(a => a.value)
+    }, 'Gmail')).filter(Boolean);
+    return { rows, truncated: raw.length >= 10 };
+  }
+  const result = await providerRequest(graph + '/contacts?' + new URLSearchParams({
+    $select: 'displayName,emailAddresses,businessPhones,homePhones,mobilePhone', $top: '10',
+    $filter: "startswith(displayName,'" + name.replaceAll("'", "''") + "')"
+  }), access);
+  const raw = result.value || [];
+  const rows = raw.map(person => contactRow({
+    name: person.displayName, emails: (person.emailAddresses || []).map(a => a.address),
+    phones: [...(person.businessPhones || []), ...(person.homePhones || []), person.mobilePhone]
+  }, 'Microsoft 365')).filter(Boolean);
+  return { rows, truncated: !!result['@odata.nextLink'] || raw.length >= 10 };
+}
+
+export async function findContacts(config, store, search, source = 'all', current) {
+  const query = typeof search === 'string' && clean(search, 100);
+  if (!query || (source !== 'all' && !Object.hasOwn(contactNames, source))) {
+    throw new RangeError('Enter a contact name and choose an address book.');
+  }
+  const sources = source === 'all' ? Object.keys(contactNames) : [source];
+  const jobs = await Promise.allSettled(sources.map(async key => {
+    if (key === 'iphone') return searchIphoneContacts(store, query);
+    const account = contactAccounts[key];
+    const saved = (await store.get('office_' + account)).data;
+    if (!saved?.refresh && current?.account !== account) return { configured: false, rows: [] };
+    const connection = current?.account === account ? current.connection : await officeConnection(config, store, account);
+    return { configured: true, ...await onlineContacts(connection.provider.google, connection.access, query) };
+  }));
+  const unavailable = [], checked = [], missing = [], rows = [];
+  jobs.forEach((result, index) => {
+    const name = contactNames[sources[index]];
+    if (result.status === 'rejected') unavailable.push(name);
+    else if (result.value.configured) {
+      checked.push(name);
+      rows.push(...result.value.rows);
+    } else missing.push(name);
+  });
+  const exact = row => Number(row.name.toLowerCase() === query.toLowerCase());
+  rows.sort((a, b) => exact(b) - exact(a));
+  const truncated = jobs.some(result => result.status === 'fulfilled' && result.value.truncated);
+  return { rows, checked, missing, unavailable, truncated };
+}
+
+async function attendees(config, store, current, requested) {
   const addresses = [];
   for (const raw of requested) {
     const name = clean(raw, 180);
-    if (emailPattern.test(name)) { addresses.push(name.toLowerCase()); continue; }
-    const rows = name && await lookup(google, access, name);
-    const exact = new Set((rows || []).filter(row => row.name.toLowerCase() === name.toLowerCase())
-      .map(row => row.email.toLowerCase()));
-    if (exact.size !== 1) {
-      throw new Error('I need a unique email address for ' + (name || 'the attendee') +
+    if (emailAddress.test(name)) { addresses.push(name.toLowerCase()); continue; }
+    const result = await findContacts(config, store, name, 'all', current);
+    const exact = new Set(result.rows.filter(row => row.name.toLowerCase() === name.toLowerCase())
+      .flatMap(row => row.emails.map(email => email.toLowerCase())));
+    if (exact.size !== 1 || result.unavailable.length || result.truncated) {
+      throw new Error('I need a verified unique email address for ' + (name || 'the attendee') +
         '. Text #contact ' + (name || 'and their name') + ' to check, then resend the invite request.');
     }
     addresses.push([...exact][0]);
@@ -249,11 +289,11 @@ export async function officeReply(text, config, store, enrollment, enrolled, dig
     }
   }
   const number = readNumber(text);
-  const contact = /^#contact\s+(.+)$/i.exec(text)?.[1];
+  const contact = /^#contact\s+(?:(iphone|gmail|365)\s+)?(.+)$/i.exec(text);
   const folder = folderFrom(folderCommand.exec(text)?.[1]);
   let plan;
   if (number) plan = { action: 'read', number };
-  else if (contact) plan = { action: 'contact', query: contact };
+  else if (contact) plan = { action: 'contact', source: contact[1]?.toLowerCase(), query: contact[2] };
   else if (folder) plan = { action: 'inbox', account: 'gmail', folder };
   else if (/^#folder\b/i.test(text)) return 'Choose Inbox, Check First, Bills Management, or Should Delete.';
   else if (inboxCommand.test(text) || recentAccount) plan = { action: 'inbox', account };
@@ -306,14 +346,19 @@ export async function officeReply(text, config, store, enrollment, enrolled, dig
     if (plan.action === 'create' && (!createIntent.test(text) || /\b(?:don['’]?t|do not|never)\b|\n\S.*\n/i.test(text))) {
       return 'To create an event, text Schedule followed by its title, date, time and optional attendees.';
     }
-    const { provider: { google }, access } = await officeConnection(config, store, calendar);
-    const zone = settings.zone;
     if (plan.action === 'contact') {
-      const query = clean(plan.query, 100);
-      if (!query) return 'Text #contact followed by a name.';
-      const rows = await lookup(google, access, query);
-      return rows.length ? rows.slice(0, 5).map(row => row.name + ' · ' + row.email).join('\n') : 'No matching contacts in your connected address book.';
+      const source = plan.source || (plan.account === 'calendar-google' ? 'gmail' : plan.account === 'calendar-microsoft' ? '365' : 'all');
+      const result = await findContacts(config, store, plan.query, source);
+      const list = result.rows.slice(0, 5).map(row =>
+        [row.name + ' (' + row.source + ')', row.emails[0], row.phones[0]].filter(Boolean).join(' · ')).join('\n');
+      return (list || (result.checked.length
+        ? 'No matching contacts in ' + result.checked.join(', ') + '.'
+        : 'Connect a contact source in Calendar, contacts & inbox texts.')) +
+        (result.unavailable.length ? '\nCould not reach ' + result.unavailable.join(', ') + '.' : '');
     }
+    const connection = await officeConnection(config, store, calendar);
+    const { provider: { google }, access } = connection;
+    const zone = settings.zone;
     const start = officeTime(plan.start, zone);
     if (plan.action === 'agenda') {
       const end = officeTime(plan.end, zone);
@@ -333,7 +378,7 @@ export async function officeReply(text, config, store, enrollment, enrolled, dig
       return 'Include each attendee’s full name or email address in the invite request.';
     }
     if (/\b(?:invite|invitation|with)\b/i.test(text) && !plan.people.length) return 'Who should be invited? Resend the event with the attendee name or email address.';
-    const emails = await attendees(google, access, plan.people);
+    const emails = await attendees(config, store, { account: calendar, connection }, plan.people);
     if (!await enrolled()) return;
     const event = google ? {
       id: 'aegis' + digest, summary: title, start: { dateTime: msDate(start), timeZone: zone },

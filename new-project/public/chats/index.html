@@ -147,46 +147,32 @@
       <div class="mailbox" id="gmail">
         <h3>Personal Gmail</h3>
         <p role="status">Check setup to see the connection status.</p>
-        <div class="row">
-          <button class="primary" id="enableFiling" hidden>Enable filing</button>
-          <button id="enableTrash" aria-describedby="trashNotice" hidden>Enable Gmail Trash</button>
-          <button class="connect" hidden>Connect read-only</button>
-          <button class="unlink" hidden>Disconnect</button>
-        </div>
-        <small id="filingInfo">Filing lets you organize messages individually or in batches. “Should Delete” is a review label.</small>
-        <p class="trashNotice" id="trashNotice" hidden><strong>Caution.</strong> Gmail permanently deletes messages after 30 days in Trash. You can restore them during that time. With Gmail inbox texts enabled, a numbered text command can also move one message to Trash.</p>
-        <div class="row">
-          <button class="primary inbox" hidden>Read inbox</button>
-          <button id="allMail" hidden>All mail</button>
-          <button data-folder="review" hidden>Should Delete</button>
-          <button data-folder="check" hidden>Check First</button>
-          <button data-folder="bills" hidden>Bills Management</button>
-          <button data-folder="trash" hidden>Trash</button>
-        </div>
+        <button class="primary" id="gmailConnectAction" hidden>Connect Gmail for sorting</button>
         <div id="inboxSort" hidden>
-          <h4>Inbox cleanup</h4>
-          <p>Preview eligible inbox mail, then choose which groups to move. Gmail shows moved messages under their new labels in the sidebar and in AEGIS. Starred, important, sent and draft messages stay put.</p>
-          <label for="sortAge">Include inbox mail</label>
-          <select id="sortAge">
-            <option value="7">Older than 7 days</option>
-            <option value="30">Older than 30 days</option>
-            <option value="90">Older than 90 days</option>
-            <option value="0">Of any age</option>
-          </select>
-          <div class="row" id="sortActions"><button id="previewSort">Preview cleanup</button></div>
+          <h4>Sort my inbox</h4>
+          <dl class="sortBuckets">
+            <div><dt>Needs attention</dt><dd>Adds Gmail’s Check First label and keeps the message in Inbox.</dd></div>
+            <div><dt>Old promotions</dt><dd>Moves selected unread marketing mail over 30 days old to Trash.</dd></div>
+            <div><dt>Leave in Inbox</dt><dd>Personal messages and anything AEGIS is unsure about stay untouched.</dd></div>
+          </dl>
+          <div class="row" id="sortActions"><button class="primary" id="previewSort">Preview inbox sort</button></div>
           <p id="sortStatus" role="status"></p>
           <div id="sortResults"></div>
-          <button id="applySort" class="primary" hidden>Move selected groups</button>
-          <details>
-            <summary>How messages are grouped</summary>
-            <ul>
-              <li><strong>Bills Management</strong> gets likely bills, statements, payments and receipts based on the subject.</li>
-              <li><strong>Should Delete</strong> gets unread promotions without attachments. Sensitive subject keywords keep mail out of this group.</li>
-              <li><strong>Check First</strong> gets everything else in scope, including read and personal mail.</li>
-            </ul>
-            <small>Gmail search rules can miss things. Preview shows up to three examples per group. Filing removes the Inbox label and preserves read status.</small>
-          </details>
+          <p class="trashNotice" id="sortTrashNotice" hidden><strong>Caution.</strong> Gmail permanently deletes messages after 30 days in Trash.</p>
+          <button id="applySort" class="primary" hidden>Apply selected changes</button>
         </div>
+        <div class="row" id="gmailFolders">
+          <button class="inbox" hidden>Open Inbox</button>
+          <button data-folder="check" hidden>Open Check First</button>
+          <button data-folder="trash" hidden>Open Trash</button>
+        </div>
+        <details id="gmailBrowse" hidden>
+          <summary>Browse and search Gmail</summary>
+          <div class="row">
+            <button id="allMail" hidden>All mail</button>
+            <button data-folder="review" hidden>Should Delete (saved label)</button>
+            <button data-folder="bills" hidden>Bills Management</button>
+          </div>
         <form id="gmailSearch" hidden role="search">
           <label for="mailQuery">Search all Gmail, including archived mail</label>
           <div class="row">
@@ -196,6 +182,17 @@
           <button type="button" id="oldPromos">Promotions older than 6 months</button>
           <small>The shortcut skips starred and important messages. All mail and search exclude drafts, spam and trash.</small>
         </form>
+        </details>
+        <details>
+          <summary>Gmail connection settings</summary>
+          <div class="row">
+            <button id="enableFiling" hidden>Enable filing</button>
+            <button id="enableTrash" aria-describedby="trashNotice" hidden>Enable Gmail Trash</button>
+            <button class="connect" hidden>Connect read-only</button>
+            <button class="unlink" hidden>Disconnect</button>
+          </div>
+          <small id="trashNotice" hidden>One-message Trash actions are also available from Gmail inbox texts when enabled.</small>
+        </details>
         <p role="status" id="fileResult"></p>
         <details>
           <summary>Gmail setup</summary>
@@ -231,7 +228,7 @@
           <label class="choice"><input type="checkbox" id="textGmail"> Allow Gmail inbox replies and summaries by text</label>
           <label class="choice"><input type="checkbox" id="textMicrosoft"> Allow Microsoft 365 inbox replies and summaries by text</label>
           <small>Use only accounts you can share with AEGIS. Requested email summaries use OpenAI, and SMS replies go through Twilio to your enrolled phone.</small>
-          <label for="officeCalendar">Default calendar and address book</label>
+          <label for="officeCalendar">Default calendar for events</label>
           <select id="officeCalendar">
             <option value="calendar-google">Google Calendar and Contacts</option>
             <option value="calendar-microsoft">Outlook Calendar and Contacts</option>
@@ -243,7 +240,7 @@
           <div class="row"><button class="primary" id="officeSave">Save assistant settings</button></div>
           <p id="officeResult" role="status"></p>
           <div class="mailbox" id="calendar-google">
-            <h3>Google Calendar and Contacts</h3>
+            <h3>Gmail contacts and Google Calendar</h3>
             <p class="state" role="status"></p>
             <div class="row"><button class="connect" hidden>Connect</button><button class="unlink" hidden>Disconnect</button></div>
             <details>
@@ -257,7 +254,7 @@
             </details>
           </div>
           <div class="mailbox" id="calendar-microsoft">
-            <h3>Outlook Calendar and Contacts</h3>
+            <h3>Microsoft 365 contacts and calendar</h3>
             <p class="state" role="status"></p>
             <div class="row"><button class="connect" hidden>Connect</button><button class="unlink" hidden>Disconnect</button></div>
             <details>
@@ -268,6 +265,36 @@
                 <li>Connect and grant access. Your organization may require admin consent.</li>
               </ol>
             </details>
+          </div>
+          <div class="mailbox" id="iphoneContacts">
+            <h3>iPhone contacts</h3>
+            <p id="iphoneContactStatus" role="status"></p>
+            <p>On iPhone, open Contacts and tap Lists. Touch and hold the list you want, then tap Export. Include names, phones and email addresses. Save the vCard file to Files, then choose it here.</p>
+            <label for="iphoneVcard">iPhone Contacts export</label>
+            <input id="iphoneVcard" type="file" accept=".vcf,text/vcard,text/x-vcard">
+            <div class="row">
+              <button id="importIphoneContacts" class="primary">Import or replace iPhone contacts</button>
+              <button id="removeIphoneContacts" hidden>Remove imported copy</button>
+            </div>
+            <small>AEGIS saves an encrypted copy of names, email addresses and phone numbers. Import a new export when you want to refresh it. Your contacts on the phone stay as they are.</small>
+          </div>
+          <div class="mailbox">
+            <h3>Find a contact</h3>
+            <form id="contactSearch">
+              <label for="contactQuery">Name</label>
+              <div class="row">
+                <input id="contactQuery" maxlength="100" required autocomplete="off">
+                <select id="contactSource" aria-label="Address book">
+                  <option value="all">All address books</option>
+                  <option value="iphone">iPhone</option>
+                  <option value="gmail">Gmail</option>
+                  <option value="365">Microsoft 365</option>
+                </select>
+                <button class="primary">Search contacts</button>
+              </div>
+            </form>
+            <p id="contactSearchStatus" role="status"></p>
+            <ul id="contactSearchResults"></ul>
           </div>
         </div>
       </details>

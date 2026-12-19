@@ -130,6 +130,10 @@ export async function storage(config, initialize = false) {
       const encrypted = seal(config, key, data);
       if (revision == null) return docs.create({ uniqueName: name(key), data: encrypted, ttl });
       return docs(name(key)).update({ data: encrypted, ifMatch: revision, ttl });
+    },
+    async remove(key) {
+      try { await docs(name(key)).remove(); }
+      catch (error) { if (error.status !== 404) throw error; }
     }
   };
 }

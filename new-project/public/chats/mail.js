@@ -36,7 +36,7 @@ export function setupMail(getKey, task) {
     return value;
   }
 
-  const clearCleanup = setupCleanup((action, data) => request('gmail', action, data), task, folders);
+  const clearCleanup = setupCleanup((action, data) => request('gmail', action, data), task);
 
   async function status(name) {
     const box = $(name);
@@ -48,9 +48,14 @@ export function setupMail(getKey, task) {
       box.querySelector('code').textContent = redirect;
       box.querySelector('.connect').hidden = !configured;
       if (name === 'gmail') {
-        clearCleanup();
+        clearCleanup(trash);
         $('inboxSort').hidden = !filing || !available;
         $('allMail').hidden = $('gmailSearch').hidden = !available;
+        $('gmailBrowse').hidden = !available;
+        const connect = $('gmailConnectAction');
+        connect.hidden = !configured || (available && filing);
+        connect.textContent = error ? 'Reconnect Gmail' : linked ? 'Enable inbox sorting' : 'Connect Gmail for sorting';
+        connect.dataset.action = trash ? 'connect-trash' : 'connect-filing';
         $('mailQuery').value = '';
         $('enableFiling').hidden = !configured;
         $('enableFiling').textContent = trash ? 'Switch to filing only' : filing ? 'Reconnect filing' : 'Enable filing';
@@ -68,8 +73,8 @@ export function setupMail(getKey, task) {
       box.querySelector('.inbox').hidden = !available;
       box.querySelector('.unlink').hidden = !saved;
       if (!available) box.querySelector('.letters').replaceChildren();
-      label.textContent = error || (trash ? 'Connected · Gmail filing and Trash enabled' :
-        filing ? 'Connected · Gmail filing enabled' : linked ? 'Connected · Read only' :
+      label.textContent = error || (trash ? 'Connected. Sorting and Trash are available.' :
+        filing ? 'Connected. Sorting is available.' : linked ? 'Connected · Read only' :
         !configured ? 'Add the Vercel settings below to enable sign-in.' :
         saved ? 'App settings changed. Please reconnect.' : 'Ready to sign in.');
     } catch (error) {
@@ -87,6 +92,10 @@ export function setupMail(getKey, task) {
   });
   $('enableTrash').onclick = task(async () => {
     const { url } = await request('gmail', 'connect-trash');
+    location.assign(url);
+  });
+  $('gmailConnectAction').onclick = task(async () => {
+    const { url } = await request('gmail', $('gmailConnectAction').dataset.action);
     location.assign(url);
   });
 

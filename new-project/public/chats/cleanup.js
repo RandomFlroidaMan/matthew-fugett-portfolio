@@ -1,142 +1,173 @@
-// Finish all pagination before changing INBOX. Removing messages while
-// following Gmail page tokens can skip the rest of a large mailbox.
-const groups = ['bills', 'review', 'check'];
+// Scan before changing the inbox. Mutating message labels during Gmail
+// pagination can cause the next page to skip messages.
+const buckets = {
+  check: { title: 'Needs attention', detail: 'Add the Check First label in Gmail and keep these in Inbox.' },
+  trash: { title: 'Old promotions', detail: 'Move selected messages to Gmail Trash. Gmail deletes them after 30 days.' }
+};
+const groups = Object.keys(buckets);
 const format = n => n.toLocaleString('en-US');
 
-export async function scanInbox(request, age, progress, cancelled, previous) {
+export async function scanInbox(request, progress, cancelled) {
   const matches = new Map();
   const batches = [];
-  let link = previous?.link;
+  let link;
   for (const group of groups) {
     const seen = new Set();
     let pageToken;
     do {
       if (cancelled()) return;
       progress(group, matches.size);
-      const result = await request('cleanup-scan', { group, age, pageToken });
+      const page = await request('cleanup-scan', { group, pageToken });
       if (cancelled()) return;
-      if (!result.link || (link && result.link !== link)) throw new Error('Gmail connection changed. Preview again.');
-      link = result.link;
-      for (const page of result.pages) {
-        const ids = [];
-        for (const id of page.ids) {
-          if (matches.has(id)) continue;
-          matches.set(id, group);
-          if (!previous || previous.matches.get(id) === group) ids.push(id);
-        }
-        if (ids.length) batches.push({ group, ids, ticket: page.ticket });
+      if (!page.link || (link && page.link !== link)) throw new Error('Gmail connection changed. Preview again.');
+      link = page.link;
+      const ids = [];
+      for (const row of page.matches) {
+        if (matches.has(row.id)) continue;
+        matches.set(row.id, { ...row, group });
+        ids.push(row.id);
       }
-      pageToken = result.next;
+      if (ids.length) batches.push({ group, ids, ticket: page.ticket });
+      pageToken = page.next;
       if (pageToken && seen.has(pageToken)) throw new Error('Gmail repeated a page. Preview again.');
-      seen.add(pageToken);
+      if (pageToken) seen.add(pageToken);
     } while (pageToken);
   }
-  return { link, matches, batches };
+  return { matches, batches };
 }
 
-export function setupCleanup(request, task, labels) {
+export function setupCleanup(request, task) {
   const $ = id => document.getElementById(id);
   const status = $('sortStatus');
   const results = $('sortResults');
-  const age = $('sortAge');
-  let preview;
-  function reset() {
+  const apply = $('applySort');
+  let preview, canTrash;
+  const selected = new Map();
+  const excluded = new Set();
+  function reset(permissions = canTrash) {
+    canTrash = permissions;
     preview = undefined;
+    selected.clear();
+    excluded.clear();
     results.replaceChildren();
     status.textContent = '';
-    $('applySort').hidden = true;
+    apply.hidden = true;
+    $('sortTrashNotice').hidden = true;
   }
-  age.onchange = reset;
-
-  function run(apply) {
-    return task(async () => {
-      const saved = preview;
-      const groupsSelected = new Set([...results.querySelectorAll('input:checked')].map(box => box.value));
-      if (apply && (!saved || !groupsSelected.size)) {
-        status.textContent = 'Choose at least one group to move.';
-        return;
-      }
-      const days = Number(age.value);
-      const target = apply ? [...saved.matches.values()].filter(group => groupsSelected.has(group)).length : 0;
-      if (apply && !confirm('Move ' + format(target) + ' messages out of your Gmail inbox into ' +
-          [...groupsSelected].map(g => labels[g]).join(', ') +
-          '?\n\nAEGIS will recheck matches and skip any that changed groups. Nothing goes to Trash. Keep this tab open.')) return;
-      reset();
-      let stopped = false, accepted = 0, verified = 0, writing = false;
-      const stop = document.createElement('button');
-      stop.textContent = 'Stop';
-      stop.onclick = () => { stopped = true; stop.textContent = 'Stopping after this batch…'; };
-      $('sortActions').append(stop);
-      const report = (group, count) => {
-        status.textContent = (apply ? 'Rechecking ' : 'Scanning ') + labels[group] +
-          ' · ' + format(count) + ' unique matches so far. Keep this tab open.';
-      };
-      const receipt = () => groups.map(g => labels[g] + ' ' + format(moved[g])).join(' · ');
-      const moved = { bills: 0, review: 0, check: 0 };
-      try {
-        const plan = await scanInbox(request, days, report, () => stopped, apply ? saved : undefined);
-        if (!plan) { status.textContent = 'Stopped. No mail moved.'; return; }
-        if (apply) {
-          for (const batch of plan.batches) {
-            if (stopped) break;
-            if (!groupsSelected.has(batch.group)) continue;
-            status.textContent = 'Moving to ' + labels[batch.group] + ' · ' + format(accepted) +
-              ' accepted by Gmail so far. Keep this tab open.';
-            writing = true;
-            $('gmail').querySelector('.letters').replaceChildren();
-            $('fileResult').textContent = '';
-            const result = await request('cleanup-move', batch);
-            if (result.accepted !== batch.ids.length) throw new Error('Batch status unknown.');
-            accepted += result.accepted;
-            verified += result.verified || 0;
-            moved[batch.group] += result.accepted;
-          }
-          status.textContent = (stopped ? 'Stopped. ' : 'Finished. ') + 'Gmail accepted moves for ' +
-            format(accepted) + ' messages. Read back ' + format(verified) + ' samples in Gmail. ' + receipt() + '. ' + format(target - accepted) +
-            ' skipped or left unprocessed. Nothing deleted.';
-          return;
-        }
-        if (!plan.matches.size) { status.textContent = 'No eligible inbox messages. Nothing moved.'; return; }
-        const rows = document.createDocumentFragment();
-        for (const group of groups) {
-          const ids = plan.batches.filter(b => b.group === group).flatMap(b => b.ids);
-          const row = document.createElement('div');
-          const title = document.createElement('label');
-          if (ids.length) {
+  function choices() {
+    return [...(preview?.matches.values() || [])].filter(row => selected.get(row.group) && !excluded.has(row.id));
+  }
+  function update() {
+    const rows = choices();
+    const trash = rows.filter(row => row.group === 'trash').length;
+    const check = rows.length - trash;
+    apply.hidden = !rows.length;
+    apply.textContent = [check && 'Label ' + format(check) + ' for review', trash && 'move ' + format(trash) + ' to Trash']
+      .filter(Boolean).join(' and ').replace(/^move/, 'Move') || 'Apply selected changes';
+    $('sortTrashNotice').hidden = !trash;
+  }
+  function show(plan) {
+    preview = plan;
+    for (const group of groups) {
+      const rows = [...plan.matches.values()].filter(row => row.group === group);
+      const card = document.createElement('div');
+      const title = document.createElement('label');
+      const pick = document.createElement('input');
+      pick.type = 'checkbox';
+      pick.checked = group === 'check' && rows.length > 0;
+      pick.disabled = !rows.length || (group === 'trash' && !canTrash);
+      selected.set(group, pick.checked);
+      pick.onchange = () => { selected.set(group, pick.checked); update(); };
+      title.append(pick, buckets[group].title + ' · ' + format(rows.length));
+      card.append(title);
+      const detail = document.createElement('small');
+      detail.textContent = buckets[group].detail + (group === 'trash' && !canTrash ? ' Enable Gmail Trash in Gmail connection settings to apply.' : '');
+      card.append(detail);
+      if (rows.length) {
+        const review = document.createElement('details');
+        const summary = document.createElement('summary');
+        summary.textContent = 'Review messages';
+        const list = document.createElement('ul');
+        const more = document.createElement('button');
+        more.type = 'button';
+        more.textContent = 'Show next 25';
+        let offset = 0;
+        function appendRows() {
+          for (const row of rows.slice(offset, offset + 25)) {
+            const item = document.createElement('li');
+            const label = document.createElement('label');
             const box = document.createElement('input');
             box.type = 'checkbox';
-            box.checked = true;
-            box.value = group;
-            title.append(box);
+            box.checked = !excluded.has(row.id);
+            box.disabled = pick.disabled;
+            box.onchange = () => { if (box.checked) excluded.delete(row.id); else excluded.add(row.id); update(); };
+            label.append(box, row.subject + ' · ' + row.from);
+            item.append(label);
+            list.append(item);
           }
-          title.append(labels[group] + ' · ' + format(ids.length));
-          row.append(title);
-          if (ids.length) {
-            const { samples } = await request('cleanup-sample', { group, ids: ids.slice(0, 3) });
-            if (stopped) { status.textContent = 'Stopped. No mail moved.'; return; }
-            const list = document.createElement('ul');
-            for (const sample of samples) {
-              const item = document.createElement('li');
-              item.textContent = (sample.subject || '(No subject)').slice(0, 110) + ' · ' +
-                (sample.from || 'Unknown sender').slice(0, 75);
-              list.append(item);
-            }
-            row.append(list);
-          }
-          rows.append(row);
+          offset += 25;
+          more.hidden = offset >= rows.length;
         }
-        preview = { matches: plan.matches, link: plan.link };
-        results.append(rows);
-        status.textContent = format(plan.matches.size) + ' messages matched. Nothing moved. Review the examples and uncheck any group to leave it in your inbox.';
-        $('applySort').hidden = false;
+        more.onclick = appendRows;
+        appendRows();
+        review.append(summary, list, more);
+        card.append(review);
+      }
+      results.append(card);
+    }
+    apply.hidden = !plan.matches.size;
+    update();
+  }
+
+  function run(perform) {
+    return task(async () => {
+      const saved = preview;
+      const toApply = new Set(choices().map(row => row.id));
+      if (perform && (!saved || !toApply.size)) return;
+      reset();
+      const stop = document.createElement('button');
+      let stopped = false, writing = false, skipped = 0;
+      const totals = { check: 0, trash: 0 };
+      const receipt = () => format(totals.check) + ' labeled Check First · ' +
+        format(totals.trash) + ' moved to Trash · ' + format(skipped) + ' changed since preview and left alone.';
+      stop.type = 'button';
+      stop.textContent = 'Stop';
+      stop.onclick = () => { stopped = true; stop.textContent = 'Stopping…'; };
+      $('sortActions').append(stop);
+      try {
+        if (!perform) {
+          const plan = await scanInbox(request, (group, count) => {
+            status.textContent = 'Checking ' + buckets[group].title.toLowerCase() + ' · ' + format(count) + ' matches so far.';
+          }, () => stopped);
+          status.textContent = !plan ? 'Preview stopped.' : plan.matches.size
+            ? 'Preview ready. Review the matches and choose what to apply. Your inbox is unchanged.'
+            : 'No confident matches. Your inbox is unchanged.';
+          if (plan) show(plan);
+          return;
+        }
+        for (const batch of saved.batches) {
+          const ids = batch.ids.filter(id => toApply.has(id));
+          const size = batch.group === 'trash' ? 5 : 25;
+          for (let i = 0; i < ids.length && !stopped; i += size) {
+            writing = true;
+            status.textContent = 'Applying changes in Gmail. ' + receipt();
+            const chunk = ids.slice(i, i + size);
+            const result = await request('cleanup-move', { ...batch, ids: chunk });
+            if (result.verified + result.skipped + result.uncertain !== chunk.length) throw new Error('Gmail returned an incomplete receipt.');
+            totals[batch.group] += result.verified;
+            skipped += result.skipped;
+            if (result.uncertain) throw new Error('Gmail could not verify ' + format(result.uncertain) + ' message changes.');
+          }
+          if (stopped) break;
+        }
+        status.textContent = (stopped ? 'Stopped. ' : 'Verified in Gmail. ') + receipt();
       } catch (error) {
-        status.textContent = writing ? 'Stopped. Gmail accepted ' + format(accepted) + ' before this batch. ' +
-          receipt() + '. The last batch may have gone through. Check Gmail and preview again. ' + error.message :
-          'No messages moved. ' + error.message;
+        status.textContent = writing ? receipt() + ' Stopped. ' + error.message +
+          ' Check Gmail before trying again.' : 'Your inbox is unchanged. ' + error.message;
       } finally { stop.remove(); }
     });
   }
   $('previewSort').onclick = run(false);
-  $('applySort').onclick = run(true);
+  apply.onclick = run(true);
   return reset;
 }

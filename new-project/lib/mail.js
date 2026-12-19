@@ -4,6 +4,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { matches, privateSettings, seal, storage, unseal } from './private.js';
 import { rawBody } from './voice.js';
+import { triageGroup, triageHeaders, triageQueries } from './mail-triage.js';
 
 const gmail = 'https://gmail.googleapis.com/gmail/v1/users/me';
 const inbox = 'https://graph.microsoft.com/v1.0/me/mailFolders/inbox/messages';
@@ -272,71 +273,72 @@ async function messageIds(access, source, query, pageToken, limit) {
   return { ids: (page.messages || []).map(m => m.id), next };
 }
 
-// Search in Gmail, without downloading 30,000 bodies or sending mail to AI.
-// The browser assigns overlapping IDs once in order: bills, review, check.
-const billSubjects = ['invoice', 'receipt', 'bill', 'billing', 'payment', 'autopay', 'statement',
-  '"amount due"', '"balance due"', '"past due"', '"order confirmation"', '"renewal notice"'];
-const sensitiveSubjects = ['security', 'account', 'alert', 'login', 'password', 'verification',
-  'appointment', 'medical', 'insurance', 'tax', 'order', 'refund', 'shipping', 'reservation'];
-const filters = new Map([
-  ['bills', '{' + billSubjects.map(t => 'subject:' + t).join(' ') + '}'],
-  ['review', 'is:unread category:promotions -has:attachment ' +
-    [...billSubjects, ...sensitiveSubjects].map(t => '-subject:' + t).join(' ')],
-  ['check', '']
-]);
-
 function connection(data) {
   return data.link || createHash('sha256').update(data.refresh).digest('hex');
 }
 
-async function cleanup(config, link, access, body) {
-  const { action, group, ids, ticket, age, pageToken } = body;
-  const invalid = () => new MailError('Invalid or expired cleanup. Preview your inbox again.');
-  if (!filters.has(group)) throw invalid();
-  const scope = 'gmail-cleanup/' + link + '/' + group;
-  if (action === 'cleanup-scan') {
-    if (![0, 7, 30, 90].includes(age) || (pageToken !== undefined &&
-        (typeof pageToken !== 'string' || !pageToken || pageToken.length > 1024))) throw invalid();
-    const query = ['-is:starred -is:important -in:sent', age ? 'older_than:' + age + 'd' : '', filters.get(group)]
-      .filter(Boolean).join(' ');
-    const pages = [];
-    let token = pageToken;
-    const until = Date.now() + 6500;
-    for (let i = 0; i < 6; i++) {
-      const page = await messageIds(access, 'INBOX', query, token, 500);
-      const proof = seal(config, scope, { ids: page.ids, expires: Date.now() + 15 * 60000 });
-      pages.push({ ids: page.ids, ticket: proof.value });
-      token = page.next;
-      if (!token || Date.now() > until) break;
+const triagePageSize = 25;
+const triageMetadata = new URLSearchParams({
+  format: 'metadata', fields: 'id,internalDate,labelIds,payload(headers)'
+});
+for (const header of triageHeaders) triageMetadata.append('metadataHeaders', header);
+
+async function triageCandidates(access, ids, group) {
+  const candidates = [];
+  for (let i = 0; i < ids.length; i += 5) {
+    const messages = await Promise.all(ids.slice(i, i + 5).map(id =>
+      read(gmail + '/messages/' + encodeURIComponent(id) + '?' + triageMetadata, access)));
+    for (const msg of messages) {
+      if (ids.slice(i, i + 5).includes(msg.id) && triageGroup(msg) === group) {
+        const { id, subject, from } = gmailRow(msg);
+        candidates.push({ id, subject: subject.slice(0, 180), from: from.slice(0, 160) });
+      }
     }
-    return { pages, next: token, link };
   }
-  if (!Array.isArray(ids) || !ids.length || ids.length > 500 || new Set(ids).size !== ids.length ||
-      !ids.every(id => typeof id === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(id))) throw invalid();
-  if (action === 'cleanup-sample') {
-    if (ids.length > 3) throw invalid();
-    const samples = await Promise.all(ids.map(async id => {
-      const msg = await read(gmail + '/messages/' + id +
-        '?format=metadata&metadataHeaders=Subject&metadataHeaders=From&fields=id,labelIds,payload(headers)', access);
-      checkSource(msg, 'INBOX');
-      const { from, subject } = gmailRow(msg);
-      return { from, subject };
-    }));
-    return { samples };
+  return candidates;
+}
+
+async function cleanup(config, store, link, access, body, canTrash) {
+  const { action, group, ids, ticket, pageToken } = body;
+  const invalid = () => new MailError('This preview has expired or changed. Preview your inbox again.');
+  if (!Object.hasOwn(triageQueries, group)) throw invalid();
+  const scope = 'gmail-triage-v2/' + link + '/' + group;
+  if (action === 'cleanup-scan') {
+    if (pageToken !== undefined && (typeof pageToken !== 'string' || !pageToken || pageToken.length > 1024)) throw invalid();
+    const page = await messageIds(access, 'INBOX', triageQueries[group], pageToken, triagePageSize);
+    const matches = await triageCandidates(access, page.ids, group);
+    const proof = seal(config, scope, { ids: matches.map(row => row.id), expires: Date.now() + 60 * 60000 });
+    return { matches, ticket: proof.value, next: page.next, link };
   }
-  // Only a subset of one recent provider page can be filed. Bind the page
-  // to its connected mailbox and destination. No client-supplied Gmail labels.
-  if (action !== 'cleanup-move' || typeof ticket !== 'string') throw invalid();
+  if (group === 'trash' && !canTrash) throw new MailError('Enable Gmail Trash before moving these messages.');
+  const max = group === 'trash' ? 5 : triagePageSize;
+  if (!Array.isArray(ids) || !ids.length || ids.length > max || new Set(ids).size !== ids.length ||
+      !ids.every(validMessageId) || typeof ticket !== 'string') throw invalid();
   let batch;
   try { batch = unseal(config, scope, { value: ticket }); } catch { throw invalid(); }
   if (Date.now() >= batch.expires || !ids.every(id => batch.ids.includes(id))) throw invalid();
-  const target = await ensureLabel(access, await labelMap(access), group);
-  await gmailWrite('/messages/batchModify', access, {
-    ids, addLabelIds: [target], removeLabelIds: ['INBOX']
-  });
-  const sample = ids.length > 1 ? [ids[0], ids.at(-1)] : ids;
-  await verifyFiling(access, sample, target, 'INBOX');
-  return { accepted: ids.length, verified: sample.length };
+  // Recheck the exact messages after review. New mail is never added to an
+  // approved set. A message can stop qualifying when the owner changes it.
+  const current = (await triageCandidates(access, ids, group)).map(row => row.id);
+  const skipped = ids.length - current.length;
+  if (!current.length) return { verified: 0, skipped, uncertain: 0 };
+  if (!await sameGmailConnection(store, link, group === 'trash' ? 'trash' : 'filing')) throw invalid();
+  if (group === 'check') {
+    const target = await ensureLabel(access, await labelMap(access), 'check');
+    await gmailWrite('/messages/batchModify', access, { ids: current, addLabelIds: [target] });
+    try {
+      await verifyFiling(access, current, target);
+      return { verified: current.length, skipped, uncertain: 0 };
+    } catch {
+      return { verified: 0, skipped, uncertain: current.length };
+    }
+  }
+  const outcomes = await Promise.allSettled(current.map(async id => {
+    await gmailWrite('/messages/' + encodeURIComponent(id) + '/trash', access);
+    await verifyFiling(access, [id], 'TRASH');
+  }));
+  const verified = outcomes.filter(outcome => outcome.status === 'fulfilled').length;
+  return { verified, skipped, uncertain: current.length - verified };
 }
 
 // Count only on request. Gmail resultSizeEstimate can be far below the real
@@ -522,7 +524,7 @@ async function manage(config, provider, body, res) {
   if (body.action === 'connect-trash' && provider.google) {
     return start(config, { ...provider, scope: trashScope }, revision, res);
   }
-  const cleaning = filing && ['cleanup-scan', 'cleanup-sample', 'cleanup-move'].includes(body.action);
+  const cleaning = filing && ['cleanup-scan', 'cleanup-move'].includes(body.action);
   const listing = cleaning || body.action === 'inbox' || (body.action === 'count' && provider.google);
   const trashAction = ['trash', 'restore'].includes(body.action);
   if (!linked || (!listing && !trashAction && !['open', 'file'].includes(body.action))) throw new MailError('Connect your mailbox first.');
@@ -545,7 +547,7 @@ async function manage(config, provider, body, res) {
   }
   const access = await refreshAccess(store, provider, data, revision);
   if (trashAction) return moveTrash(access, body.id, folder, body.action === 'restore');
-  if (cleaning) return cleanup(config, connection(data), access, body);
+  if (cleaning) return cleanup(config, store, connection(data), access, body, trash);
   if (body.action === 'file') {
     return fileMessage(access, body.id, folder, body.destination, body.mode);
   }

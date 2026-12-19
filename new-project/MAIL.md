@@ -47,14 +47,18 @@ With filing enabled, open a result in All mail or search to add a label or move 
 
 Enable Gmail under Calendar, contacts & inbox texts. Text #mail status to check live access, #inbox to list messages, or #folder Check First to list that label. Text “move 1 to Check First” or “label 1 Bills Management” to file a message from the latest numbered list. The list expires after 15 minutes and is tied to the enrolled phone and connected mailbox. With the separate Trash grant enabled, #trash 1 moves the referenced message to Trash. Gmail removes messages from Trash after 30 days. Restore from the Trash view.
 
-## Gmail inbox cleanup
+## Sort the Gmail inbox
 
-With Gmail filing enabled, choose an age under Inbox cleanup and select Preview cleanup. This searches Inbox alone. Starred, important, sent and draft messages are excluded. The default age is older than seven days. The preview counts individual messages and shows up to three examples per group. It sends Gmail search queries and reads IDs, senders and subjects. It uses no AI and stores no mailbox copy.
+With Gmail filing enabled, select Preview inbox sort. AEGIS uses Gmail search and message headers to identify a short list of candidates. The preview makes no changes.
 
-- Bills Management takes precedence for likely invoices, receipts and related subjects.
-- Should Delete is a review label for unread promotions without attachments, with exclusions for billing and sensitive subject words. Classification can miss important messages.
-- Check First covers the rest of the eligible inbox, including read and personal messages. Uncheck any groups to leave them in Inbox.
+- Needs attention adds Gmail’s Check First label to likely automated invoices, receipts and deadline notices. These messages stay in Inbox.
+- Old promotions includes unread Gmail Promotions messages over 30 days old with recognizable marketing signals. Trash requires its own grant and starts unselected. Review the individual messages before applying.
+- Messages outside those groups stay untouched. The sorter skips replies, sent mail, already labeled messages and uncertain senders. It also protects starred and important messages from Trash.
 
-Move selected groups asks once for the whole selection. Keep the dashboard open. A second scan excludes messages absent from the preview or now in another group. Mailbox changes during or after this scan can affect results. Each batch uses a short-lived ticket tied to its Gmail connection, group and page of up to 500 IDs. Gmail batchModify adds one label and removes only INBOX. AEGIS reads back the first and last message of each batch and reports how many samples it verified. Other labels and unread status are preserved.
+AEGIS rechecks each selected message against the rules before changing it and reads each one back from Gmail afterward. Keep the dashboard open during the operation. Restore a message from Gmail Trash within 30 days, or remove Check First to undo review labeling.
 
-Stop takes effect between requests. Completed batches stay filed. On failure the last batch may have gone through. Check the labels in Gmail and run a fresh preview before retrying. If needed, select the affected messages in Gmail and choose Move to Inbox. Returning messages to Inbox does not automatically remove the user labels.
+## Address books
+
+Open Calendar, contacts & inbox texts and connect Google or Microsoft 365 for access to the account’s saved contacts. For iPhone contacts, export the desired list as a vCard and use Import or replace iPhone contacts. Import a fresh copy when the iPhone list changes. Remove imported copy clears the copy from AEGIS.
+
+Use Find a contact to search all the linked sources or pick one. The enrolled phone can text “#contact Avery Lee” or specify iPhone, Gmail or 365 after #contact. Calendar invitations use an exact contact name and one unique email address across the connected address books. You can give an email address directly when several matches appear.

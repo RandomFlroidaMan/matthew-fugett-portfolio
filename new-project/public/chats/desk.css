@@ -79,6 +79,11 @@ h2 { margin-right:auto; }
 .letters[aria-busy=true]::before { content:"Loading mail…"; display:block; color:var(--accent); }
 #inboxSort { margin-top:1rem; padding:1rem; background:#f2f7f5; border:1px solid #cedfd9; border-radius:.75rem; }
 #inboxSort h4 { margin:0 0 .35rem; color:var(--ink); font-size:1.05rem; }
+.sortBuckets { display:grid; gap:.55rem; margin:.75rem 0 1rem; }
+.sortBuckets div { display:grid; grid-template-columns:minmax(8rem, 30%) 1fr; gap:.35rem .65rem; }
+.sortBuckets dt { font-weight:700; color:var(--ink); font-size:.88rem; }
+.sortBuckets dd { margin:0; font-size:.88rem; }
+#gmailFolders { margin-top:.75rem; }
 #inboxSort label { font-size:.88rem; }
 #inboxSort li { margin-bottom:.4rem; }
 #inboxSort input { width:1rem; height:1rem; vertical-align:middle; accent-color:var(--accent); margin:0 .5rem 0 0; }

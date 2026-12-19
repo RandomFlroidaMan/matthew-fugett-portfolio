@@ -36,12 +36,12 @@ export function authorizedInvite(config, headers) {
 }
 
 // Signature verification needs the unmodified bytes before JSON decoding.
-export async function rawBody(req) {
+export async function rawBody(req, limit = 65536) {
   const chunks = [];
   let size = 0;
   for await (const chunk of req) {
     size += chunk.length;
-    if (size > 65536) return null;
+    if (size > limit) return null;
     chunks.push(chunk);
   }
   return Buffer.concat(chunks).toString('utf8');

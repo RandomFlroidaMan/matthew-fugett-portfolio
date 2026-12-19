@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { createHash, randomBytes } from 'node:crypto';
 import twilio from 'twilio';
+import { triageGroup } from '../lib/mail-triage.js';
 import { scanInbox } from '../public/chats/cleanup.js';
 import gmail from '../api/gmail.js';
 import microsoft from '../api/microsoft.js';
@@ -10,7 +11,8 @@ import calendarGoogle from '../api/calendar-google.js';
 import calendarMicrosoft from '../api/calendar-microsoft.js';
 import sms from '../api/sms.js';
 import { privateSettings, storage } from '../lib/private.js';
-import { officeIntent, officeReply, officeSettings, officeTime } from '../lib/office.js';
+import { findContacts, officeIntent, officeReply, officeSettings, officeTime } from '../lib/office.js';
+import { iphoneContacts } from '../lib/iphone-contacts.js';
 
 const origin = 'https://mail.example.org';
 const google = 'https://www.googleapis.com/auth/gmail.readonly';
@@ -60,7 +62,8 @@ async function setup(t) {
       tokens.push(Object.fromEntries(opts.body));
       if (flags.tokenExpired) return Response.json({ error: 'invalid_grant' }, { status: 400 });
       return Response.json({ access_token: 'test-access', refresh_token: 'test-refresh-' + tokens.length,
-        token_type: 'Bearer', scope: flags.scope || (url.hostname === 'oauth2.googleapis.com' ? google : 'Mail.Read') });
+        token_type: 'Bearer', scope: flags.scope || flags.contactScopes?.[url.hostname] ||
+          (url.hostname === 'oauth2.googleapis.com' ? google : 'Mail.Read') });
     }
     if (url.hostname === 'api.twilio.com' && url.pathname.endsWith('/Messages.json')) {
       outbound.push(Object.fromEntries(opts.body));
@@ -68,7 +71,9 @@ async function setup(t) {
     }
     calls.push({ url, method: opts.method, body: opts.body && JSON.parse(opts.body) });
     assert.equal(opts.headers.Authorization, 'Bearer test-access');
-    if (flags.denied) return Response.json({ error: 'private detail' }, { status: 403 });
+    if (flags.denied || (flags.denyMicrosoftContacts && url.pathname.endsWith('/contacts'))) {
+      return Response.json({ error: 'private detail' }, { status: 403 });
+    }
     if (url.hostname === 'www.googleapis.com' && url.pathname.endsWith('/events')) {
       return Response.json(opts.method === 'GET' ? { items: [
         { summary: 'Dentist', start: { dateTime: '2026-12-21T15:00:00Z' } }
@@ -80,6 +85,7 @@ async function setup(t) {
       ] });
     }
     if (url.hostname === 'graph.microsoft.com') {
+      if (url.pathname.endsWith('/contacts')) return Response.json({ value: flags.microsoftContacts || [] });
       if (url.pathname.endsWith('/calendar/events')) {
         return Response.json(opts.method === 'GET' ? { value: [] } : { id: 'outlook-added' });
       }
@@ -95,12 +101,18 @@ async function setup(t) {
       return Response.json(label);
     }
     if (url.pathname.endsWith('/messages/batchModify')) {
-      const { ids, addLabelIds, removeLabelIds } = JSON.parse(opts.body);
+      const { ids, addLabelIds, removeLabelIds = [] } = JSON.parse(opts.body);
       if (!flags.batchError && !flags.batchIgnored) {
-        for (const id of ids) batchLabels.set(id, [...new Set([...(batchLabels.get(id) || flags.ids), ...addLabelIds])]
+        for (const id of ids) batchLabels.set(id, [...new Set([...(batchLabels.get(id) || flags.metadata?.get(id)?.labelIds || flags.ids), ...addLabelIds])]
           .filter(label => !removeLabelIds.includes(label)));
       }
       return new Response(null, { status: flags.batchError ? 403 : 204 });
+    }
+    if (flags.metadata && /\/messages\/[^/]+\/trash$/.test(url.pathname)) {
+      const id = url.pathname.split('/').at(-2);
+      const row = flags.metadata.get(id);
+      if (!flags.trashRejected) row.labelIds = [...row.labelIds.filter(label => label !== 'INBOX'), 'TRASH'];
+      return Response.json({ id, labelIds: row.labelIds });
     }
     if (/\/messages\/ab1\/(?:un)?trash$/.test(url.pathname)) {
       assert.equal(opts.method, 'POST');
@@ -126,6 +138,8 @@ async function setup(t) {
       return Response.json({ messages: [{ id: 'ab1' }] });
     }
     const messageId = url.pathname.split('/').at(-1);
+    const metadata = flags.metadata?.get(messageId);
+    if (metadata) return Response.json({ ...metadata, labelIds: batchLabels.get(messageId) || metadata.labelIds });
     return Response.json({ id: messageId, labelIds: batchLabels.get(messageId) || flags.ids, internalDate: '1700000000000',
       payload: { mimeType: 'multipart/alternative', headers: [{ name: 'subject', value: 'Hello' }], parts: [
         { mimeType: 'text/html', body: { data: Buffer.from('<img src="https://example.org">').toString('base64url') } },
@@ -549,10 +563,10 @@ test('a saved grant is checked and a write response alone never verifies a Gmail
   assert(readsAfterWrite.length >= 2);
 
   flags.batchIgnored = true;
-  const scan = await (await post('gmail','cleanup-scan',undefined,undefined,{group:'check',age:7})).json();
-  const result = await post('gmail','cleanup-move',undefined,undefined,{group:'check',...scan.pages[0]});
-  assert(!result.ok);
-  assert.match((await result.json()).error, /did not show the requested label change/);
+  flags.metadata = new Map([['ab1', triageMessage('ab1', 'Invoice ready')]]);
+  const scan = await (await post('gmail','cleanup-scan',undefined,undefined,{group:'check'})).json();
+  const result = await post('gmail','cleanup-move',undefined,undefined,{group:'check',ids:['ab1'],ticket:scan.ticket});
+  assert.deepEqual(await result.json(), {verified:0,skipped:0,uncertain:1});
 });
 
 test('signed Twilio messages drive verified Gmail filing and provider-backed follow-ups', async t => {
@@ -611,96 +625,127 @@ test('signed Twilio messages drive verified Gmail filing and provider-backed fol
   assert.deepEqual(await dashboard('check'), []);
 });
 
-test('cleanup preview reads IDs only and checks Gmail scope, folder, age and sensitive subjects', async t => {
-  const { begin, post, flags, calls } = await setup(t);
-  for (const name of ['gmail','microsoft']) {
-    assert.match(await (await begin(name)).done(), /connected$/);
-    for (const action of ['cleanup-scan','cleanup-move','cleanup-sample']) {
-      assert(!(await post(name, action, undefined, undefined, { group:'check', age:7, ids:['ab1'] })).ok);
-    }
-  }
-  flags.scope = filing;
-  assert.match(await (await begin('gmail','connect-filing')).done(), /connected$/);
-  const run = (action, more) => post('gmail', action, undefined, undefined, more);
-  for (const group of ['bills','review','check']) {
-    const response = await run('cleanup-scan', { group, age:7 });
-    assert(response.ok);
-    const { pages } = await response.json();
-    assert.deepEqual(pages[0].ids, ['ab1']);
-    const params = calls.at(-1).url.searchParams;
-    assert.equal(params.get('labelIds'), 'INBOX');
-    assert.equal(params.get('includeSpamTrash'), 'false');
-    assert.equal(params.get('maxResults'), '500');
-    const query = params.get('q');
-    for (const term of ['-is:important','-is:starred','-in:drafts','-in:sent','older_than:7d']) assert(query.includes(term));
-    if (group === 'bills') assert.match(query, /\{subject:invoice subject:receipt/);
-    if (group === 'check') assert(!query.includes('category:'));
-    if (group === 'review') {
-      for (const term of ['category:promotions','is:unread','-has:attachment','-subject:invoice','-subject:security']) assert(query.includes(term));
-    }
-  }
-  for (const data of [{group:'TRASH',age:7},{group:'review',age:-1},{group:'bills',age:7,query:'in:spam'}]) {
-    assert(!(await run('cleanup-scan', data)).ok);
-  }
-  const result = await run('cleanup-sample', {group:'check', ids:['ab1']});
-  assert.deepEqual(await result.json(), {samples:[{subject:'Hello'}]});
-  assert(calls.every(c => c.method === 'GET'));
+const day = 86400000;
+function triageMessage(id, subject, { sender = 'billing@business.example', labels = ['INBOX', 'UNREAD'],
+  date = Date.now() - 45 * day, headers = {} } = {}) {
+  return { id, labelIds: labels, internalDate: String(date), payload: { headers: Object.entries({
+    From: sender, Subject: subject, ...headers
+  }).map(([name, value]) => ({ name, value })) } };
+}
+
+const promo = (id, subject = 'Special offer: 25% off', changes = {}) => triageMessage(id, subject, {
+  sender: 'offers@store.example', labels: ['INBOX', 'UNREAD', 'CATEGORY_PROMOTIONS'],
+  headers: { 'List-Unsubscribe': '<mailto:unsubscribe@store.example>' }, ...changes
 });
 
-test('cleanup accepts only exact signed pages or subsets for the connected Gmail account', async t => {
-  const { begin, post, flags, calls } = await setup(t);
-  flags.scope = filing;
-  const connect = async () => assert.match(await (await begin('gmail','connect-filing')).done(), /connected$/);
-  await connect();
-  const run = (action, extra) => post('gmail',action,undefined,undefined,{group:'check',...extra});
-  flags.list = () => ({messages:Array.from({length:500},(_,i)=>({ id:'1aaa12345678' + String(i).padStart(4,'0') }))});
-  const { pages:[batch] } = await (await run('cleanup-scan',{age:7})).json();
-  const move = changes => run('cleanup-move', {...batch,...changes});
-  for (const changes of [{ids:['foreign']},{ids:[]},{ids:[batch.ids[0],batch.ids[0]]},{group:'bills'},
-    {group:'trash'},{ticket:'bad'},{ids:[...batch.ids,'one-too-many']}]) assert(!(await move(changes)).ok);
-  assert(!calls.some(c=>c.method==='POST'));
-  assert.deepEqual(await (await move({})).json(), {accepted:500,verified:2});
-  assert.equal(calls.at(-4).body.name,'Check First');
-  assert.deepEqual(calls.at(-3).body,{ids:batch.ids,addLabelIds:['Label_34'],removeLabelIds:['INBOX']});
-  assert(calls.slice(-2).every(c => c.method === 'GET'));
-  flags.batchError = true;
-  const denied = await move({ids:batch.ids.slice(0,2)});
-  assert(!denied.ok);
-  assert.match((await denied.json()).error, /Reconnect filing/);
-  flags.batchError = false;
-  await connect();
-  assert(!(await move({})).ok);
-  const fresh = await (await run('cleanup-scan',{age:30})).json();
-  const now = Date.now();
-  t.mock.method(Date,'now',()=>now+901000);
-  assert(!(await move(fresh.pages[0])).ok);
-  assert.equal(calls.filter(c=>c.method==='POST').length,3);
+test('sorting leaves personal, ambiguous and protected mail untouched', () => {
+  assert.equal(triageGroup(triageMessage('invoice', 'Invoice ready')), 'check');
+  assert.equal(triageGroup(promo('sale')), 'trash');
+  for (const row of [
+    triageMessage('personal', 'Invoice ready', { sender: 'friend@personal.example' }),
+    triageMessage('personal-provider', 'Invoice ready', { sender: 'billing@gmail.com' }),
+    triageMessage('reply', 'Re: Invoice ready'),
+    triageMessage('thread', 'Invoice ready', { headers: { References: '<earlier@personal.example>' } }),
+    triageMessage('unknown', 'Checking in'),
+    promo('protected', 'Sale', { labels: ['INBOX','UNREAD','CATEGORY_PROMOTIONS','STARRED'] }),
+    promo('labeled', 'Sale', { labels: ['INBOX','UNREAD','CATEGORY_PROMOTIONS','Label_9'] }),
+    promo('important', 'Sale', { labels: ['INBOX','UNREAD','CATEGORY_PROMOTIONS','IMPORTANT'] }),
+    promo('recent', 'Coupon', { date: Date.now() - 5 * day }),
+    promo('mailing-list', 'Coupon', { headers: {} }),
+    promo('receipt', 'Order receipt and sale'),
+    promo('sensitive', 'Security alert: sale'),
+    promo('vague', 'Thanks for your interest'),
+    promo('private', 'Sale', { sender: 'Alex <alex@personal.example>' })
+  ]) assert.equal(triageGroup(row), undefined, row.id);
 });
 
-test('one preview covers 30k IDs without duplicate moves, skips changes and supports stopping', async () => {
-  const ids = Array.from({length:30017},(_,i)=>String(i));
-  let changed = false;
+test('Gmail inbox sort previews without changes and rechecks approved messages before applying', async t => {
+  const { begin, post, flags, calls } = await setup(t);
+  flags.scope = trashScope;
+  const connect = async () => assert.match(await (await begin('gmail','connect-trash')).done(), /connected$/);
+  await connect();
+  flags.metadata = new Map([
+    ['invoice', triageMessage('invoice', 'Invoice ready')],
+    ['sale', promo('sale')],
+    ['sale2', promo('sale2')],
+    ['friend', triageMessage('friend', 'Checking in', {sender:'friend@personal.example'})]
+  ]);
+  flags.list = () => ({ messages: [...flags.metadata.keys()].map(id => ({ id })) });
+  const scan = async group => (await post('gmail','cleanup-scan',undefined,undefined,{group})).json();
+  const apply = (group, ticket, ids) => post('gmail','cleanup-move',undefined,undefined,{group,ticket,ids});
+  const needs = await scan('check'), trash = await scan('trash');
+  assert.deepEqual(needs.matches.map(m=>m.id), ['invoice']);
+  assert.deepEqual(trash.matches.map(m=>m.id), ['sale','sale2']);
+  const searches = calls.filter(c => c.url.searchParams.get('q'));
+  assert(searches.every(c=>c.url.searchParams.get('labelIds') === 'INBOX'));
+  assert.match(searches.at(-1).url.searchParams.get('q'), /older_than:30d.*-has:attachment/);
+  assert(calls.every(c=>c.method==='GET'));
+  assert(!(await apply('trash', needs.ticket, ['invoice'])).ok);
+  assert(!(await apply('check', needs.ticket, ['friend'])).ok);
+  assert(!(await apply('check', needs.ticket, ['invoice','invoice'])).ok);
+  assert(!(await apply('bills', needs.ticket, ['invoice'])).ok);
+  assert(!(await apply('check', 'tampered', ['invoice'])).ok);
+  assert(calls.every(c=>c.method==='GET'));
+
+  // The owner starred a promotion after preview. That message must stay put.
+  flags.metadata.get('sale2').labelIds.push('STARRED');
+  assert.deepEqual(await (await apply('check', needs.ticket, ['invoice'])).json(), {verified:1,skipped:0,uncertain:0});
+  const filed = calls.find(c => c.url.pathname.endsWith('/batchModify'));
+  assert.deepEqual(filed.body, {ids:['invoice'],addLabelIds:['Label_34']});
+  assert.deepEqual(await (await apply('trash', trash.ticket, ['sale','sale2'])).json(), {verified:1,skipped:1,uncertain:0});
+  assert(flags.metadata.get('sale').labelIds.includes('TRASH'));
+  assert(flags.metadata.get('sale2').labelIds.includes('INBOX'));
+  assert(flags.metadata.get('friend').labelIds.includes('INBOX'));
+  assert.deepEqual(calls.filter(c => c.method === 'POST').map(c => c.url.pathname.split('/').at(-1)), ['labels','batchModify','trash']);
+  await connect();
+  assert(!(await apply('trash', trash.ticket, ['sale2'])).ok);
+  flags.scope = filing;
+  await (await begin('gmail', 'connect-filing')).done();
+  const readOnlyTrash = await scan('trash');
+  assert(!(await apply('trash', readOnlyTrash.ticket, ['sale2'])).ok);
+});
+
+test('inbox sort paginates without adding duplicate candidates and can stop before applying', async () => {
   const request = async (action, { group, pageToken }) => {
     assert.equal(action, 'cleanup-scan');
-    const start = Number(pageToken || 0);
-    const items = group === 'bills' ? ['1'] : group === 'review' ? ['1','2','2'] :
-      changed ? [...ids.slice(0,100),'new'] : ids;
-    if (changed && group==='review') items.splice(1,2,'3');
-    return {link:'same',pages:[{ids:items.slice(start,start+500),ticket:'sample'}],
-      next:items.length>start+500 ? String(start+500) : null};
+    if (group === 'check' && !pageToken) return { link:'same', matches:[{id:'a'},{id:'b'}], next:'page2', ticket:'first' };
+    if (group === 'check') return { link:'same', matches:[{id:'b'},{id:'c'}], ticket:'second' };
+    return { link:'same', matches:[{id:'d'}], ticket:'third' };
   };
-  const scan = (previous, stop=()=>false) => scanInbox(request,7,()=>{},stop,previous);
-  const first = await scan();
-  assert.equal(first.matches.size,30017);
-  assert.equal(first.matches.get('1'),'bills');
-  assert.equal(first.matches.get('2'),'review');
-  assert.equal(first.matches.get('3'),'check');
-  assert.equal(first.batches.flatMap(b=>b.ids).length,30017);
-  changed = true;
-  const current = await scan(first);
-  const moving = current.batches.flatMap(b=>b.ids);
-  assert.equal(moving.length,98);
-  for (const skipped of ['new','2','3','100']) assert(!moving.includes(skipped));
-  assert.equal(await scan(first,()=>true),undefined);
-  await assert.rejects(scan({...first,link:'different'}), /connection changed/);
+  const plan = await scanInbox(request,()=>{},()=>false);
+  assert.deepEqual(plan.batches.map(b=>b.ids), [['a','b'],['c'],['d']]);
+  assert.equal(plan.matches.get('d').group, 'trash');
+  assert.equal(await scanInbox(request,()=>{},()=>true), undefined);
+});
+
+test('contact search combines authorized sources and reports when one could not be checked', async t => {
+  const { begin, flags, calls } = await setup(t);
+  flags.contactScopes = {
+    'oauth2.googleapis.com': 'https://www.googleapis.com/auth/calendar.events.owned https://www.googleapis.com/auth/contacts.readonly',
+    'login.microsoftonline.com': 'Calendars.ReadWrite Contacts.Read'
+  };
+  assert.match(await (await begin('calendar-google')).done(), /connected$/);
+  assert.match(await (await begin('calendar-microsoft')).done(), /connected$/);
+  flags.contacts = [{ person: { names:[{displayName:'Jordan Lee'}], emailAddresses:[{value:'jordan@example.org'}],
+    phoneNumbers:[{value:'+1 202-555-0123'}] } }];
+  flags.microsoftContacts = [{ displayName:'Jordan Lee', emailAddresses:[{address:'jordan@work.example'}],
+    mobilePhone:'+1 202-555-0124' }];
+  const config = privateSettings(env);
+  const store = await storage(config);
+  await iphoneContacts({ action:'iphone-contacts-import', vcard:'BEGIN:VCARD\nFN:Jordan Lee\nTEL:2025550125\nEND:VCARD' }, store);
+  const result = await findContacts(config,store,'Jordan Lee');
+  assert.deepEqual(result.checked, ['Microsoft 365','Gmail','iPhone']);
+  assert.deepEqual(result.rows.map(row => row.phones[0]), ['+1 202-555-0124','+1 202-555-0123','2025550125']);
+  const before = calls.length;
+  const sms = await officeReply('#contact iphone Jordan Lee',config,store,42,async()=>true,
+    'f'.repeat(64),assert.fail,assert.fail);
+  assert.match(sms, /Jordan Lee \(iPhone\) · 2025550125/);
+  assert.equal(calls.length, before);
+  flags.denyMicrosoftContacts = true;
+  assert.deepEqual((await findContacts(config,store,'Jordan Lee')).unavailable, ['Microsoft 365']);
+  const invite = await officeReply('Schedule a meeting with Jordan Lee',config,store,42,async()=>true,'f'.repeat(64),
+    async () => ({action:'create',account:'calendar-google',start:'2026-12-21T15:00',end:'',title:'Review',people:['Jordan Lee']}),
+    assert.fail,Date.parse('2026-12-19T15:00:00Z'));
+  assert.match(invite, /verified unique email address/);
+  assert(calls.every(c => c.method === 'GET'));
 });

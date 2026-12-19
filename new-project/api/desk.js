@@ -3,7 +3,8 @@ import { change, matches, checkSettings, storage } from '../lib/private.js';
 import { continueChat } from '../lib/assistant.js';
 import { commute } from '../lib/commute.js';
 import { projects } from '../lib/projects.js';
-import { officeSettings } from '../lib/office.js';
+import { findContacts, officeSettings } from '../lib/office.js';
+import { contactUploadLimit, iphoneContacts } from '../lib/iphone-contacts.js';
 import { followUp, callIndex, prepareHistory, readCall } from '../lib/history.js';
 import { texting } from '../lib/texting.js';
 import { arm, callNow, mornings, SchedulingError } from '../lib/wake.js';
@@ -68,6 +69,12 @@ export async function manage(body, config, store, queue, now = Date.now()) {
     case 'office-read':
     case 'office-settings':
       return officeSettings(body, store);
+    case 'contacts-search':
+      return findContacts(config, store, body.query, body.source);
+    case 'iphone-contacts-status':
+    case 'iphone-contacts-import':
+    case 'iphone-contacts-remove':
+      return iphoneContacts(body, store);
     case 'list': {
       const items = await callIndex(store, config);
       return { calls: items.map(item => item.id), tags: Object.fromEntries(items.map(item => [item.id, item.tag])) };
@@ -89,11 +96,12 @@ export default async function desk(req, res) {
   if (!matches(req.headers.authorization, 'Bearer ' + config.key)) {
     return send(401, { error: 'Check your AEGIS access key.' });
   }
-  const raw = await rawBody(req);
-  if (!raw || raw.length > 16000) return send(400, {});
+  const raw = await rawBody(req, contactUploadLimit + 65536);
+  if (!raw) return send(400, { error: 'The request was empty or the contact export was too large.' });
   let stage = 'Reading the request';
   try {
     const body = JSON.parse(raw);
+    if (raw.length > 16000 && body.action !== 'iphone-contacts-import') return send(400, { error: 'Request too large.' });
     let store, queue;
     if (body.action !== 'preview') {
       stage = 'Opening Twilio Sync';
