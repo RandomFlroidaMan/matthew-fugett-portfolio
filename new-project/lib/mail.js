@@ -10,6 +10,7 @@ const graph = 'https://graph.microsoft.com/';
 const googleScope = 'https://www.googleapis.com/auth/gmail.readonly';
 const filingScope = ['messages.readonly', 'messages.modify', 'labels.readonly', 'labels.create']
   .map(s => 'https://www.googleapis.com/auth/gmail.' + s).join(' ');
+const trashScope = filingScope + ' https://www.googleapis.com/auth/gmail.messages.delete';
 const folders = new Map([['inbox', 'Inbox'], ['review', 'Should Delete'], ['check', 'Check First'], ['bills', 'Bills Management']]);
 const nonce = () => randomBytes(32).toString('base64url');
 const options = () => ({ cache: 'no-store', redirect: 'error', signal: AbortSignal.timeout(9000) });
@@ -44,7 +45,8 @@ function start(config, provider, revision, res) {
   const state = nonce();
   const verifier = nonce();
   const proof = seal(config, provider.cookie, {
-    verifier, state, revision, filing: provider.scope === filingScope, expires: Date.now() + 600000
+    verifier, state, revision, filing: [filingScope, trashScope].includes(provider.scope),
+    trash: provider.scope === trashScope, expires: Date.now() + 600000
   }).value;
   res.setHeader('Set-Cookie', cookie(provider, encodeURIComponent(proof), 600));
   const url = new URL(provider.auth);
@@ -116,7 +118,8 @@ async function callback(config, provider, req, res) {
   const prev = await store.get(provider.key);
   if (prev.revision !== session.revision) return 'expired';
   const filing = provider.google && session.filing === true;
-  if (filing) provider.scope = filingScope;
+  const trash = filing && session.trash === true;
+  if (filing) provider.scope = trash ? trashScope : filingScope;
   const tokens = await exchange(provider, {
     grant_type: 'authorization_code', code: params.get('code'),
     redirect_uri: provider.redirect, code_verifier: session.verifier
@@ -128,7 +131,7 @@ async function callback(config, provider, req, res) {
     : graph + 'v1.0/me/calendar/events?$select=id&$top=1'
     : provider.google ? gmail + '/messages?labelIds=INBOX&maxResults=1&fields=messages(id)' :
     inbox + '?$select=id&$top=1', tokens.access_token);
-  await store.put(provider.key, { refresh: tokens.refresh_token, client: provider.id, filing, link: nonce() }, prev.revision);
+  await store.put(provider.key, { refresh: tokens.refresh_token, client: provider.id, filing, trash, link: nonce() }, prev.revision);
   return 'connected';
 }
 
@@ -161,14 +164,18 @@ async function labelMap(access) {
 }
 
 async function gmailWrite(path, access, body) {
+  const movingTrash = /\/(?:un)?trash$/.test(path);
   const response = await fetch(gmail + path, {
-    ...options(), method: 'POST', headers: { Authorization: 'Bearer ' + access, 'Content-Type': 'application/json' },
-    body: JSON.stringify(body)
+    ...options(), method: 'POST', headers: { Authorization: 'Bearer ' + access,
+      ...(body !== undefined && { 'Content-Type': 'application/json' }) },
+    ...(body !== undefined && { body: JSON.stringify(body) })
   });
   if (response.status === 401 || response.status === 403) {
+    if (movingTrash) throw new MailError('Gmail denied Trash access. Reconnect Gmail with Trash enabled.');
     throw new MailError('Gmail denied the filing change. Choose Reconnect filing and check the permissions Google requests.');
   }
   if (response.status === 429) {
+    if (movingTrash) throw new MailError('Gmail is limiting Trash requests. Wait a minute and check Gmail.');
     throw new MailError('Gmail is limiting filing requests. Wait a minute, then preview the remaining inbox again.');
   }
   if (!response.ok) throw new MailError('Gmail did not confirm the change. Refresh the folder before trying again.');
@@ -217,10 +224,30 @@ async function fileMessage(access, id, folder, destination, mode) {
   return { filed: true };
 }
 
+const validMessageId = id => typeof id === 'string' && /^[A-Za-z0-9_+=-]{1,1024}$/.test(id);
+
+async function moveTrash(access, id, folder, restore = false, authorized = () => true) {
+  if (!validMessageId(id)) throw new MailError('Invalid message.');
+  const source = restore ? 'TRASH' : folder === 'all' ? 'all' : folder === 'inbox' ? 'INBOX' : (await labelMap(access)).get(folder);
+  const path = '/messages/' + encodeURIComponent(id);
+  const msg = await read(gmail + path + '?format=metadata&fields=id,labelIds', access);
+  if (msg.id !== id) throw new MailError('Could not verify the selected message.');
+  if (restore) {
+    if (!msg.labelIds?.includes('TRASH')) throw new MailError('This message is no longer in Trash.');
+  } else checkSource(msg, source);
+  if (!await authorized()) throw new MailError('Gmail inbox texts are off. No message moved.');
+  const result = await gmailWrite(path + (restore ? '/untrash' : '/trash'), access);
+  const labels = result.labelIds ?? [];
+  if (result.id !== id || !Array.isArray(labels) || labels.includes('TRASH') === restore) {
+    throw new MailError('Could not confirm the change. Check Gmail Trash before trying again.');
+  }
+  return { trashed: !restore };
+}
+
 // Keep the page token opaque. Only Google supplies the next token, never a URL.
 async function messageIds(access, source, query, pageToken, limit) {
   const params = new URLSearchParams({
-    maxResults: limit, fields: 'messages(id),nextPageToken', includeSpamTrash: 'false'
+    maxResults: limit, fields: 'messages(id),nextPageToken', includeSpamTrash: String(source === 'TRASH')
   });
   if (source !== 'all') params.set('labelIds', source);
   if (source === 'all' || query) params.set('q', (query + ' -in:drafts').trim());
@@ -311,7 +338,7 @@ async function countChunk(access, source, query, token) {
 }
 
 async function gmailPage(access, folder, body) {
-  const source = folder === 'all' ? 'all' : folder === 'inbox' ? 'INBOX' : (await labelMap(access)).get(folder);
+  const source = folder === 'all' ? 'all' : folder === 'inbox' ? 'INBOX' : folder === 'trash' ? 'TRASH' : (await labelMap(access)).get(folder);
   const query = (body.query || '').trim();
   if (body.action === 'count') {
     return source ? countChunk(access, source, query, body.pageToken) : { count: 0, next: null };
@@ -350,7 +377,9 @@ async function openMessage(provider, access, id, folder) {
   let text;
   if (provider.google) {
     const msg = await read(gmail + '/messages/' + encodeURIComponent(id) + '?format=full', access);
-    checkSource(msg, folder === 'all' ? 'all' : folder === 'inbox' ? 'INBOX' : (await labelMap(access)).get(folder));
+    if (folder === 'trash') {
+      if (!msg.labelIds?.includes('TRASH')) throw new MailError('This message is no longer in Trash.');
+    } else checkSource(msg, folder === 'all' ? 'all' : folder === 'inbox' ? 'INBOX' : (await labelMap(access)).get(folder));
     text = plain(msg.payload) || msg.snippet;
   } else {
     const msg = await read(inbox + '/' + encodeURIComponent(id) + '?$select=body,bodyPreview', access);
@@ -361,7 +390,7 @@ async function openMessage(provider, access, id, folder) {
 }
 
 async function refreshAccess(store, provider, data, revision) {
-  if (data.filing) provider.scope = filingScope;
+  if (data.filing) provider.scope = data.trash ? trashScope : filingScope;
   const tokens = await exchange(provider, { grant_type: 'refresh_token', refresh_token: data.refresh });
   if (tokens.refresh_token && tokens.refresh_token !== data.refresh) {
     await store.put(provider.key, { ...data, ...(data.filing && { link: connection(data) }), refresh: tokens.refresh_token }, revision);
@@ -377,11 +406,12 @@ export async function officeConnection(config, store, name) {
     throw new MailError('Connect ' + (provider.calendar ? (provider.google ? 'Google Calendar' : 'Outlook Calendar') :
       provider.google ? 'Gmail' : 'Microsoft 365') + ' in the AEGIS dashboard first.');
   }
-  return { provider, link: connection(data), access: await refreshAccess(store, provider, data, revision) };
+  return { provider, trash: data.filing === true && data.trash === true, link: connection(data),
+    access: await refreshAccess(store, provider, data, revision) };
 }
 
 export async function smsInbox(config, store, name, { query = '', unread = false }) {
-  const { provider, access, link } = await officeConnection(config, store, name);
+  const { provider, access, link, trash } = await officeConnection(config, store, name);
   if (!provider.google) {
     const params = new URLSearchParams({
       $select: 'id,from,subject,isRead,receivedDateTime', $top: '5', $orderby: 'receivedDateTime desc'
@@ -400,7 +430,17 @@ export async function smsInbox(config, store, name, { query = '', unread = false
   const { ids } = await messageIds(access, 'INBOX', search, undefined, 5);
   const messages = await Promise.all(ids.map(async id => gmailRow(await read(gmail + '/messages/' + encodeURIComponent(id) +
     '?format=metadata&metadataHeaders=Subject&metadataHeaders=From&fields=id,labelIds,payload(headers)', access))));
-  return { link, messages };
+  return { link, messages, trash };
+}
+
+export async function trashInboxMessage(config, store, expectedLink, id, authorized) {
+  const { access, link, trash } = await officeConnection(config, store, 'gmail');
+  if (!trash) throw new MailError('Enable Gmail Trash in the AEGIS dashboard first.');
+  if (expectedLink !== link) throw new MailError('The Gmail connection changed. List your inbox again.');
+  return moveTrash(access, id, 'inbox', false, async () => {
+    const { data } = await store.get('mail_gmail');
+    return data?.trash === true && data.refresh && connection(data) === expectedLink && await authorized();
+  });
 }
 
 export async function smsMessage(config, store, name, expectedLink, id) {
@@ -415,7 +455,8 @@ async function manage(config, provider, body, res) {
   const { data, revision } = await store.get(provider.key);
   const linked = !!data?.refresh && configured && data.client === provider.id;
   const filing = provider.google && linked && data.filing === true;
-  if (body.action === 'status') return { configured, linked, filing, saved: !!data?.refresh, redirect: provider.redirect };
+  const trash = filing && data.trash === true;
+  if (body.action === 'status') return { configured, linked, filing, trash, saved: !!data?.refresh, redirect: provider.redirect };
   if (body.action === 'disconnect') {
     // Leave a revision marker to invalidate outstanding callbacks and refreshes.
     await store.put(provider.key, { disconnected: true }, revision);
@@ -427,12 +468,20 @@ async function manage(config, provider, body, res) {
   if (body.action === 'connect-filing' && provider.google) {
     return start(config, { ...provider, scope: filingScope }, revision, res);
   }
+  if (body.action === 'connect-trash' && provider.google) {
+    return start(config, { ...provider, scope: trashScope }, revision, res);
+  }
   const cleaning = filing && ['cleanup-scan', 'cleanup-sample', 'cleanup-move'].includes(body.action);
   const listing = cleaning || body.action === 'inbox' || (body.action === 'count' && provider.google);
-  if (!linked || (!listing && !['open', 'file'].includes(body.action))) throw new MailError('Connect your mailbox first.');
+  const trashAction = ['trash', 'restore'].includes(body.action);
+  if (!linked || (!listing && !trashAction && !['open', 'file'].includes(body.action))) throw new MailError('Connect your mailbox first.');
   const folder = body.folder ?? 'inbox';
   const all = provider.google && folder === 'all' && body.action !== 'file';
-  if (!all && (!folders.has(folder) || (!filing && (folder !== 'inbox' || body.action === 'file')))) {
+  const trashFolder = trash && folder === 'trash' && ['inbox', 'count', 'open', 'restore'].includes(body.action);
+  if (trashAction && (!trash || (body.action === 'restore') !== (folder === 'trash'))) {
+    throw new MailError('Enable Gmail Trash and choose a message in the appropriate folder.');
+  }
+  if (!all && !trashFolder && (!folders.has(folder) || (!filing && (folder !== 'inbox' || body.action === 'file')))) {
     throw new MailError('Choose an available folder or enable Gmail filing.');
   }
   if (body.query !== undefined && (!listing || !all || typeof body.query !== 'string' || body.query.length > 300)) {
@@ -440,10 +489,11 @@ async function manage(config, provider, body, res) {
   }
   if (body.pageToken !== undefined && (!listing || !provider.google || typeof body.pageToken !== 'string' ||
       !body.pageToken.length || body.pageToken.length > 1024)) throw new MailError('Invalid page. Refresh the folder.');
-  if (!listing && (typeof body.id !== 'string' || !/^[A-Za-z0-9_+=-]{1,1024}$/.test(body.id))) {
+  if (!listing && !validMessageId(body.id)) {
     throw new MailError('Invalid message.');
   }
   const access = await refreshAccess(store, provider, data, revision);
+  if (trashAction) return moveTrash(access, body.id, folder, body.action === 'restore');
   if (cleaning) return cleanup(config, connection(data), access, body);
   if (body.action === 'file') {
     return fileMessage(access, body.id, folder, body.destination, body.mode);

@@ -149,16 +149,19 @@
         <p role="status">Check setup to see the connection status.</p>
         <div class="row">
           <button class="primary" id="enableFiling" hidden>Enable filing</button>
+          <button id="enableTrash" aria-describedby="trashNotice" hidden>Enable Gmail Trash</button>
           <button class="connect" hidden>Connect read-only</button>
           <button class="unlink" hidden>Disconnect</button>
         </div>
-        <small id="filingInfo">Filing lets you organize messages individually or in batches. “Should Delete” is a review label. Nothing gets deleted.</small>
+        <small id="filingInfo">Filing lets you organize messages individually or in batches. “Should Delete” is a review label.</small>
+        <p class="trashNotice" id="trashNotice" hidden><strong>Caution.</strong> Gmail permanently deletes messages after 30 days in Trash. You can restore them during that time. With Gmail inbox texts enabled, a numbered text command can also move one message to Trash.</p>
         <div class="row">
           <button class="primary inbox" hidden>Read inbox</button>
           <button id="allMail" hidden>All mail</button>
           <button data-folder="review" hidden>Should Delete</button>
           <button data-folder="check" hidden>Check First</button>
           <button data-folder="bills" hidden>Bills Management</button>
+          <button data-folder="trash" hidden>Trash</button>
         </div>
         <div id="inboxSort" hidden>
           <h4>Inbox cleanup</h4>
@@ -195,14 +198,14 @@
           <summary>Gmail setup</summary>
           <ol>
             <li>In <a href="https://console.cloud.google.com/projectcreate" target="_blank" rel="noreferrer">Google Cloud</a>, create a project named AEGIS Mail. Select it and <a href="https://console.cloud.google.com/apis/library/gmail.googleapis.com" target="_blank" rel="noreferrer">enable the Gmail API</a>.</li>
-            <li>Open <a href="https://console.cloud.google.com/auth/overview" target="_blank" rel="noreferrer">Google Auth Platform</a>. Complete branding, select <strong>External</strong>, and add your personal Gmail account under <strong>Audience → Test users</strong>. In <strong>Data Access</strong>, search for the four scopes below for filing. Remove unrelated access, including full Gmail access, sending and deletion, from this dedicated app.
+            <li>Open <a href="https://console.cloud.google.com/auth/overview" target="_blank" rel="noreferrer">Google Auth Platform</a>. Complete branding, select <strong>External</strong>, and add your personal Gmail account under <strong>Audience → Test users</strong>. In <strong>Data Access</strong>, add these scopes for filing.
               <ul>
                 <li>gmail.messages.readonly</li>
                 <li>gmail.messages.modify</li>
                 <li>gmail.labels.readonly</li>
                 <li>gmail.labels.create</li>
               </ul>
-              For the separate read-only option use <b>gmail.readonly</b>. To remove previously granted permissions, revoke AEGIS in <a href="https://myaccount.google.com/connections" target="_blank" rel="noreferrer">Google Account connections</a> before reconnecting.</li>
+              For Trash, also add <b>gmail.messages.delete</b>. Google bundles Trash, restore, and permanent deletion under this permission. AEGIS uses Trash and restore. You can use <b>gmail.readonly</b> for read-only access. To remove previously granted permissions, revoke AEGIS in <a href="https://myaccount.google.com/connections" target="_blank" rel="noreferrer">Google Account connections</a> before reconnecting.</li>
             <li>Under <strong>Clients → Create client</strong>, choose <strong>Web application</strong>. Paste the address below into <strong>Authorized redirect URIs</strong> and create the client.
               <code></code><button class="copyUri">Copy redirect URI</button>
             </li>

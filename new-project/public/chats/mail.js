@@ -1,6 +1,6 @@
 import { setupCleanup } from './cleanup.js';
 const boxes = ['microsoft', 'gmail'];
-const folders = { inbox: 'Inbox', review: 'Should Delete', check: 'Check First', bills: 'Bills Management' };
+const folders = { inbox: 'Inbox', review: 'Should Delete', check: 'Check First', bills: 'Bills Management', trash: 'Trash' };
 const outcomes = {
   connected: 'Read access verified. Unlock to read your inbox.',
   expired: 'This sign-in expired or the connection changed. Start again from the dashboard.',
@@ -36,7 +36,7 @@ export function setupMail(getKey, task) {
     const label = box.querySelector('p');
     label.textContent = 'Checking setup…';
     try {
-      const { configured, linked, saved, redirect, filing } = await request(name, 'status');
+      const { configured, linked, saved, redirect, filing, trash } = await request(name, 'status');
       box.querySelector('code').textContent = redirect;
       box.querySelector('.connect').hidden = !configured;
       if (name === 'gmail') {
@@ -45,9 +45,13 @@ export function setupMail(getKey, task) {
         $('allMail').hidden = $('gmailSearch').hidden = !linked;
         $('mailQuery').value = '';
         $('enableFiling').hidden = !configured;
-        $('enableFiling').textContent = filing ? 'Reconnect filing' : 'Enable filing';
+        $('enableFiling').textContent = trash ? 'Switch to filing only' : filing ? 'Reconnect filing' : 'Enable filing';
         $('enableFiling').classList.toggle('primary', !filing);
-        for (const button of box.querySelectorAll('[data-folder]')) button.hidden = !filing;
+        $('enableTrash').hidden = $('trashNotice').hidden = !configured;
+        $('enableTrash').textContent = trash ? 'Reconnect Gmail Trash' : 'Enable Gmail Trash';
+        for (const button of box.querySelectorAll('[data-folder]')) {
+          button.hidden = button.dataset.folder === 'trash' ? !trash : !filing;
+        }
         box.querySelector('.connect').textContent = filing ? 'Switch to read-only' :
           linked ? 'Reconnect read-only' : 'Connect read-only';
         box.querySelector('.letters').replaceChildren();
@@ -56,7 +60,8 @@ export function setupMail(getKey, task) {
       box.querySelector('.inbox').hidden = !linked;
       box.querySelector('.unlink').hidden = !saved;
       if (!linked) box.querySelector('.letters').replaceChildren();
-      label.textContent = filing ? 'Connected · Gmail filing enabled' : linked ? 'Connected · Read only' :
+      label.textContent = trash ? 'Connected · Gmail filing and Trash enabled' :
+        filing ? 'Connected · Gmail filing enabled' : linked ? 'Connected · Read only' :
         !configured ? 'Add the Vercel settings below to enable sign-in.' :
         saved ? 'App settings changed. Please reconnect.' : 'Ready to sign in.';
     } catch (error) {
@@ -72,6 +77,10 @@ export function setupMail(getKey, task) {
     const { url } = await request('gmail', 'connect-filing');
     location.assign(url);
   });
+  $('enableTrash').onclick = task(async () => {
+    const { url } = await request('gmail', 'connect-trash');
+    location.assign(url);
+  });
 
   function filingControls(message, folder, reload) {
     const controls = document.createElement('section');
@@ -79,7 +88,7 @@ export function setupMail(getKey, task) {
     const destination = document.createElement('select');
     destination.setAttribute('aria-label', 'Destination');
     for (const [value, label] of Object.entries(folders)) {
-      if (value !== folder) destination.add(new Option(label, value));
+      if (value !== folder && value !== 'trash') destination.add(new Option(label, value));
     }
     controls.append(destination);
     for (const mode of ['move', 'label']) {
@@ -106,6 +115,31 @@ export function setupMail(getKey, task) {
       });
       controls.append(button);
     }
+    return controls;
+  }
+
+  function trashControls(message, folder, reload) {
+    const controls = document.createElement('section');
+    controls.className = 'filing trashControls';
+    const restoring = folder === 'trash';
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.textContent = restoring ? 'Restore from Trash' : 'Move to Trash';
+    if (!restoring) {
+      const caution = document.createElement('small');
+      caution.textContent = 'Caution. Gmail permanently deletes this message after 30 days in Trash.';
+      controls.append(caution);
+    }
+    button.onclick = task(async () => {
+      const result = $('fileResult');
+      result.textContent = '';
+      await request('gmail', restoring ? 'restore' : 'trash', { id: message.id, folder });
+      clearCleanup();
+      result.textContent = restoring ? 'Restored from Trash.' : 'Moved to Trash. Open Trash to restore it.';
+      await reload();
+      result.scrollIntoView({ block: 'nearest' });
+    });
+    controls.append(button);
     return controls;
   }
 
@@ -140,7 +174,8 @@ export function setupMail(getKey, task) {
       try { page = await request(name, 'inbox', { ...options, pageToken }); }
       finally { list.removeAttribute('aria-busy'); }
       const { messages, next } = page;
-      const filing = google && !all && !box.querySelector('[data-folder]').hidden;
+      const filing = google && !all && folder !== 'trash' && !box.querySelector('[data-folder="review"]').hidden;
+      const trash = google && !box.querySelector('[data-folder="trash"]').hidden;
       const label = all ? (query ? 'Search results' : 'All mail') : folders[folder];
       list.replaceChildren();
       let pager;
@@ -236,6 +271,7 @@ export function setupMail(getKey, task) {
             const body = document.createElement('article');
             body.textContent = text;
             content.append(body);
+            if (trash) content.append(trashControls(message, folder, () => loadFolder(folder, query)));
           } else content.replaceChildren();
           content.hidden = !content.hidden;
           button.setAttribute('aria-expanded', String(!content.hidden));

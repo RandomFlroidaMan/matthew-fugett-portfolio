@@ -1,5 +1,5 @@
 import { change } from './private.js';
-import { officeConnection, smsInbox, smsMessage } from './mail.js';
+import { officeConnection, smsInbox, smsMessage, trashInboxMessage } from './mail.js';
 
 const defaults = { mail: [], calendar: 'calendar-google', zone: 'America/New_York', minutes: 30 };
 const calendars = ['calendar-google', 'calendar-microsoft'];
@@ -33,8 +33,10 @@ export async function officeSettings(body, store) {
   return change(store, 'office_settings', () => validatedSettings(body));
 }
 
+const trashCommand = /^(?:#trash\s+|(?:trash|delete)\s+(?:email|message)\s+(?:number\s+)?)#?([1-5])[.!?]?$/i;
+
 export function officeIntent(text) {
-  if (/^#(?:inbox|mail|read|calendar|contact)(?:\s|$)/i.test(text)) return true;
+  if (trashCommand.test(text) || /^#(?:inbox|mail|read|trash|calendar|contact)(?:\s|$)/i.test(text)) return true;
   if (/^#/.test(text) || /\b(?:wake[- ]?ups?|alarms?|wake me|morning calls?|call me at)\b/i.test(text)) return false;
   return /^(?:summarize|open|read) (?:email|message|the (?:first|second|third|fourth|fifth) (?:email|message|one))\b/i.test(text) ||
     /\b(?:my (?:inbox|emails?|calendar|agenda)|unread (?:emails?|messages)|inbox|calendar invite|calendar event|address book|contacts?)\b/i.test(text) ||
@@ -160,6 +162,21 @@ const guarded = text => clean(text, 850).replace(/https?:\/\/[^\s]+/gi, '[link]'
 
 export async function officeReply(text, config, store, enrollment, enrolled, digest, parse, summarize, now = Date.now()) {
   const settings = await officeSettings({ action: 'office-read' }, store);
+  const trash = trashCommand.exec(text);
+  if (trash || /^#trash\b/i.test(text)) {
+    if (!trash) return 'Text #inbox, then #trash 1 to move the first listed Gmail message to Trash. Gmail permanently deletes it after 30 days.';
+    const { data } = await store.get('office_inbox');
+    const row = data?.rows?.[Number(trash[1]) - 1];
+    if (!row || data.name !== 'gmail' || data.enrollment !== enrollment ||
+        now - data.at >= referenceTTL * 1000 || !settings.mail.includes('gmail')) {
+      return 'List your Gmail inbox, then text #trash followed by the message number.';
+    }
+    const stillAllowed = async () => await enrolled() &&
+      (await officeSettings({ action: 'office-read' }, store)).mail.includes('gmail');
+    try { await trashInboxMessage(config, store, data.link, row.id, stillAllowed); }
+    catch (error) { return guarded(error.message); }
+    return 'Moved “' + (row.subject || '(No subject)') + '” to Gmail Trash. Restore it from Trash within 30 days.';
+  }
   if (/^#calendar\s+settings[.!?]?$/i.test(text)) {
     return names[settings.calendar] + ' · ' + settings.zone + ' · ' + settings.minutes +
       ' minutes by default. Change these in AEGIS under Calendar & contacts.';
@@ -195,14 +212,16 @@ export async function officeReply(text, config, store, enrollment, enrolled, dig
     if (plan.action === 'inbox') {
       const name = plan.account === 'default' || !plan.account ? settings.mail[0] : plan.account;
       if (!settings.mail.includes(name)) return 'Enable ' + (names[name] || 'an inbox') + ' for texting under Email in the AEGIS dashboard.';
-      const { link, messages } = await smsInbox(config, store, name, { query: clean(plan.query, 100), unread: plan.unread === true });
+      const { link, messages, trash: canTrash } = await smsInbox(config, store, name,
+        { query: clean(plan.query, 100), unread: plan.unread === true });
       const rows = messages.slice(0, 5).map(row => ({
         id: row.id, subject: clean(row.subject, 90), from: clean(row.from, 70), unread: row.unread
       }));
       await change(store, 'office_inbox', () => ({ enrollment, at: now, name, link, rows }), referenceTTL);
       return rows.length ? names[name] + ' inbox\n' + rows.map((row, i) => (i + 1) + '. ' +
         (row.unread ? 'Unread · ' : '') + (row.subject || '(No subject)') + ' · ' + row.from).join('\n') +
-        '\nText #read 1 for a summary of the first email.' : 'No matching messages in your ' + names[name] + ' inbox.';
+        '\nText #read 1 for a summary.' + (canTrash ? ' #trash 1 moves that email to Trash. Gmail deletes it after 30 days.' : '') :
+        'No matching messages in your ' + names[name] + ' inbox.';
     }
     if (plan.action === 'read') {
       const { data } = await store.get('office_inbox');

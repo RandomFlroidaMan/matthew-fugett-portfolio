@@ -14,6 +14,7 @@ const origin = 'https://mail.example.org';
 const google = 'https://www.googleapis.com/auth/gmail.readonly';
 const filing = ['messages.readonly','messages.modify','labels.readonly','labels.create']
   .map(name => 'https://www.googleapis.com/auth/gmail.' + name).join(' ');
+const trashScope = filing + ' https://www.googleapis.com/auth/gmail.messages.delete';
 const env = {
   VERCEL_ENV: 'production', VERCEL_PROJECT_PRODUCTION_URL: 'mail.example.org',
   AEGIS_ACCESS_KEY: randomBytes(24).toString('hex'), TWILIO_ACCOUNT_SID: 'AC' + 'a'.repeat(32),
@@ -86,6 +87,14 @@ async function setup(t) {
     }
     if (url.pathname.endsWith('/messages/batchModify')) {
       return new Response(null, { status: flags.batchError ? 403 : 204 });
+    }
+    if (/\/messages\/ab1\/(?:un)?trash$/.test(url.pathname)) {
+      assert.equal(opts.method, 'POST');
+      assert.equal(opts.body, undefined);
+      if (flags.trashRejected) return Response.json({ id: 'ab1', labelIds: flags.ids });
+      flags.ids = url.pathname.endsWith('/untrash') ? flags.ids.filter(id => id !== 'TRASH') :
+        [...flags.ids.filter(id => id !== 'INBOX'), 'TRASH'];
+      return Response.json({ id: 'ab1', ...(flags.ids.length && { labelIds: flags.ids }) });
     }
     if (url.pathname.endsWith('/modify')) {
       assert.equal(url.pathname, '/gmail/v1/users/me/messages/ab1/modify');
@@ -350,6 +359,71 @@ test('Gmail rejects arbitrary labels, stale sources, unsafe messages and unexpec
   flags.scope = filing + ' https://mail.google.com/';
   assert.equal((await change('review')).ok,false);
   assert(calls.every(c => c.method === 'GET'));
+});
+
+test('Gmail Trash requires a separate grant and only moves or restores a selected message', async t => {
+  const { begin, calls, flags, post } = await setup(t);
+  flags.scope = filing;
+  assert.match(await (await begin('gmail', 'connect-filing')).done(), /connected$/);
+  const move = (action, folder = 'inbox', id = 'ab1') => post('gmail', action, id, undefined, { folder });
+  assert(!(await move('trash')).ok);
+  const connect = await begin('gmail', 'connect-trash');
+  assert.equal(connect.params.get('scope'), trashScope);
+  assert.match(await connect.done(), /scope$/);
+  flags.scope = trashScope;
+  assert.match(await (await begin('gmail', 'connect-trash')).done(), /connected$/);
+  const status = await (await post('gmail', 'status')).json();
+  assert.equal(status.trash, true);
+  assert.equal(status.filing, true);
+
+  assert(!(await move('trash', 'trash')).ok);
+  assert(!(await move('permanent-delete')).ok);
+  assert(!(await move('restore', 'inbox')).ok);
+  assert(!(await move('trash', 'inbox', 'ab1/../../batchDelete')).ok);
+  assert(!(await post('microsoft', 'trash', 'ab1')).ok);
+  assert(!(await post('gmail', 'trash', 'ab1', 'wrong-key')).ok);
+  assert(!calls.some(c => c.method === 'POST'));
+  flags.trashRejected = true;
+  assert(!(await move('trash')).ok);
+  flags.trashRejected = false;
+  assert.deepEqual(await (await move('trash')).json(), { trashed: true });
+  assert(!(await move('trash')).ok);
+  const listed = await (await post('gmail', 'inbox', undefined, undefined, { folder: 'trash' })).json();
+  assert.equal(listed.messages[0].id, 'ab1');
+  assert(calls.some(c => c.url.searchParams.get('labelIds') === 'TRASH' &&
+    c.url.searchParams.get('includeSpamTrash') === 'true'));
+  assert.equal((await (await move('open', 'trash')).json()).text, 'Personal note');
+  flags.ids = ['TRASH'];
+  assert.deepEqual(await (await move('restore', 'trash')).json(), { trashed: false });
+  assert.deepEqual(calls.filter(c => c.method === 'POST').map(c => c.url.pathname.split('/').at(-1)),
+    ['trash', 'trash', 'untrash']);
+});
+
+test('a numbered SMS can trash only a recent explicitly selected owner Gmail message', async t => {
+  const { begin, calls, flags } = await setup(t);
+  const config = privateSettings(env);
+  const store = await storage(config);
+  flags.scope = trashScope;
+  const connect = async () => assert.match(await (await begin('gmail', 'connect-trash')).done(), /connected$/);
+  await connect();
+  await officeSettings({ action: 'office-settings', mail: ['gmail'], calendar: 'calendar-google',
+    zone: 'America/New_York', minutes: 30 }, store);
+  const now = Date.parse('2026-12-19T15:00:00Z');
+  const ask = (text, enrollment = 42, active = true, at = now) => officeReply(text, config, store, enrollment,
+    async () => active, 'd'.repeat(64), assert.fail, assert.fail, at);
+  assert.equal(officeIntent('#trash 1'), true);
+  assert.match(await ask('#trash all'), /30 days/);
+  assert.match(await ask('#inbox'), /#trash 1 moves.*after 30 days/);
+  assert.match(await ask('#trash 1', 99), /List your Gmail inbox/);
+  assert.match(await ask('#trash 1', 42, true, now + 16 * 60000), /List your Gmail inbox/);
+  assert.match(await ask('#trash 1', 42, false), /No message moved/);
+  await connect();
+  assert.match(await ask('#trash 1'), /connection changed/);
+  assert.equal(calls.filter(c => c.method === 'POST').length, 0);
+  await ask('#inbox');
+  assert.match(await ask('#trash 1'), /Moved “Hello” to Gmail Trash/);
+  assert.match(await ask('#trash 1'), /no longer available/);
+  assert.equal(calls.filter(c => c.method === 'POST').length, 1);
 });
 
 test('Gmail page size is independent of inbox total and navigation forwards only the opaque cursor', async t => {

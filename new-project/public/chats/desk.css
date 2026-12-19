@@ -48,6 +48,8 @@ h2 { margin-right:auto; }
 #mail .filing { display:flex; flex-wrap:wrap; align-items:center; gap:.4rem; background:#f3f7f5; margin:.3rem 0; padding:.65rem; border:0; border-radius:.6rem; }
 #mail .filing button { width:auto; margin:0; text-align:center; }
 #mail .filing select { min-width:0; flex:1 1 11rem; }
+#mail .trashNotice { color:#764215; background:#fff2de; border-left:3px solid #a66a2c; padding:.55rem .7rem; border-radius:.3rem; }
+#mail .trashControls small { flex:1 1 14rem; }
 #fileResult { color:var(--accent); font-weight:600; margin-top:.4rem; }
 .feature { padding:0; }
 .feature details { padding:1rem 1.25rem; }
