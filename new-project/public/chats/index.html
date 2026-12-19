@@ -136,12 +136,34 @@
           <button class="connect" hidden>Connect read-only</button>
           <button class="unlink" hidden>Disconnect</button>
         </div>
-        <small id="filingInfo">Filing lets you move individual messages or add labels. “Should Delete” is a review label. Nothing gets deleted.</small>
+        <small id="filingInfo">Filing lets you organize messages individually or in batches. “Should Delete” is a review label. Nothing gets deleted.</small>
         <div class="row">
           <button class="primary inbox" hidden>Read inbox</button>
           <button id="allMail" hidden>All mail</button>
           <button data-folder="review" hidden>Should Delete</button>
+          <button data-folder="check" hidden>Check First</button>
           <button data-folder="bills" hidden>Bills Management</button>
+        </div>
+        <div id="inboxSort" hidden>
+          <h4>Inbox cleanup</h4>
+          <p>Preview your whole inbox in one pass. Starred, important, sent and draft messages stay put.</p>
+          <label for="sortAge">Include inbox mail</label>
+          <select id="sortAge">
+            <option value="7">Older than 7 days</option>
+            <option value="30">Older than 30 days</option>
+            <option value="90">Older than 90 days</option>
+            <option value="0">Of any age</option>
+          </select>
+          <ul>
+            <li><strong>Bills Management</strong> gets likely bills, statements, payments and receipts based on the subject.</li>
+            <li><strong>Should Delete</strong> gets unread promotions without attachments. Sensitive subject keywords keep mail out of this group.</li>
+            <li><strong>Check First</strong> gets everything else in scope, including read and personal mail.</li>
+          </ul>
+          <small>Gmail search rules can miss things. Preview shows up to three examples per group. Moving removes the Inbox label and preserves read status. Nothing is deleted.</small>
+          <div class="row" id="sortActions"><button id="previewSort">Preview cleanup</button></div>
+          <p id="sortStatus" role="status"></p>
+          <div id="sortResults"></div>
+          <button id="applySort" class="primary" hidden>Move selected groups</button>
         </div>
         <form id="gmailSearch" hidden role="search">
           <label for="mailQuery">Search all Gmail, including archived mail</label>

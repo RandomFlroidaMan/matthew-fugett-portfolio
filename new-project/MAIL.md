@@ -31,13 +31,25 @@ Run npm test for offline tests. These use fake accounts and do not verify actual
 
 ## Verify optional Gmail filing
 
-Use a harmless message. Open it in Read inbox, select Bills Management and confirm Add label only. Verify that it stays in Inbox. Move it from Inbox to Should Delete and verify both user labels remain, with the same read status. Open Should Delete and move it back to Inbox. The app acts only on the selected message, creates the named user labels on first use, and preserves unrelated labels. No automatic sorting, sending or deletion runs. Switching to read-only requires a new sign-in. Revoke prior grants separately in Google Account connections.
+Use a harmless message. Open it in Read inbox, select Bills Management and confirm Add label only. Verify that it stays in Inbox. Move it from Inbox to Should Delete and verify both user labels remain, with the same read status. Open Should Delete and move it back to Inbox. Individual filing acts on one message, creates the named user labels on first use, and preserves unrelated labels. No sorting runs in the background. AEGIS cannot send or delete mail. Switching to read-only requires a new sign-in. Revoke prior grants separately in Google Account connections.
 
 
 ## Browse and count Gmail
 
-Read inbox and the two filing labels show Gmail's label total when available. Use Next and Previous to change pages. All mail and search include archived and sent messages and exclude drafts, spam and trash. Search accepts Gmail operators, for example `from:shop@example.org older_than:1y`. The promotion shortcut excludes starred and important messages.
+Read inbox and the three filing labels show Gmail's label total when available. Use Next and Previous to change pages. All mail and search include archived and sent messages and exclude drafts, spam and trash. Search accepts Gmail operators, for example `from:shop@example.org older_than:1y`. The promotion shortcut excludes starred and important messages.
 
 For large results without a label total, Count matches walks the message IDs in groups of up to 500. Stop counting abandons the count after the current batch. Incoming mail and mailbox changes while counting can affect totals. Gmail's conversation view may group multiple messages in a single thread.
 
 All mail and search are read-only. Use Copy Gmail search and paste it into the same account in Gmail to review candidates before bulk cleanup. Check for conversations containing messages you want to keep. AEGIS does not trash or delete any messages.
+
+## Gmail inbox cleanup
+
+With Gmail filing enabled, choose an age under Inbox cleanup and select Preview cleanup. This searches Inbox alone. Starred, important, sent and draft messages are excluded. The default age is older than seven days. The preview counts individual messages and shows up to three examples per group. It sends Gmail search queries and reads IDs, senders and subjects. It uses no AI and stores no mailbox copy.
+
+- Bills Management takes precedence for likely invoices, receipts and related subjects.
+- Should Delete is a review label for unread promotions without attachments, with exclusions for billing and sensitive subject words. Classification can miss important messages.
+- Check First covers the rest of the eligible inbox, including read and personal messages. Uncheck any groups to leave them in Inbox.
+
+Move selected groups asks once for the whole selection. Keep the dashboard open. A second scan excludes messages absent from the preview or now in another group. Mailbox changes during or after this scan can affect results. Each batch uses a short-lived ticket tied to its Gmail connection, group and page of up to 500 IDs. Gmail batchModify adds one label and removes only INBOX. Other labels and unread status are preserved. No trash, permanent deletion or sending endpoints are used.
+
+Stop takes effect between requests. Completed batches stay filed. On failure the last batch may have gone through. Check the labels in Gmail and run a fresh preview before retrying. If needed, select the affected messages in Gmail and choose Move to Inbox. Returning messages to Inbox does not automatically remove the user labels.

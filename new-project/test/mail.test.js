@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { createHash, randomBytes } from 'node:crypto';
+import { scanInbox } from '../public/chats/cleanup.js';
 import gmail from '../api/gmail.js';
 import microsoft from '../api/microsoft.js';
 
@@ -64,6 +65,9 @@ async function setup(t) {
       const label = { name: JSON.parse(opts.body).name, id: 'Label_34', type: 'user' };
       flags.labels.push(label);
       return Response.json(label);
+    }
+    if (url.pathname.endsWith('/messages/batchModify')) {
+      return new Response(null, { status: flags.batchError ? 403 : 204 });
     }
     if (url.pathname.endsWith('/modify')) {
       assert.equal(url.pathname, '/gmail/v1/users/me/messages/ab1/modify');
@@ -313,4 +317,95 @@ test('Gmail All mail includes archived messages and cannot be used as a filing s
     assert.equal((await read('inbox',bad)).ok, false);
   }
   assert(calls.every(c => c.method === 'GET'));
+});
+
+test('cleanup preview reads IDs only and checks Gmail scope, folder, age and sensitive subjects', async t => {
+  const { begin, post, flags, calls } = await setup(t);
+  for (const name of ['gmail','microsoft']) {
+    assert.match(await (await begin(name)).done(), /connected$/);
+    for (const action of ['cleanup-scan','cleanup-move','cleanup-sample']) {
+      assert(!(await post(name, action, undefined, undefined, { group:'check', age:7, ids:['ab1'] })).ok);
+    }
+  }
+  flags.scope = filing;
+  assert.match(await (await begin('gmail','connect-filing')).done(), /connected$/);
+  const run = (action, more) => post('gmail', action, undefined, undefined, more);
+  for (const group of ['bills','review','check']) {
+    const response = await run('cleanup-scan', { group, age:7 });
+    assert(response.ok);
+    const { pages } = await response.json();
+    assert.deepEqual(pages[0].ids, ['ab1']);
+    const params = calls.at(-1).url.searchParams;
+    assert.equal(params.get('labelIds'), 'INBOX');
+    assert.equal(params.get('includeSpamTrash'), 'false');
+    assert.equal(params.get('maxResults'), '500');
+    const query = params.get('q');
+    for (const term of ['-is:important','-is:starred','-in:drafts','-in:sent','older_than:7d']) assert(query.includes(term));
+    if (group === 'bills') assert.match(query, /\{subject:invoice subject:receipt/);
+    if (group === 'check') assert(!query.includes('category:'));
+    if (group === 'review') {
+      for (const term of ['category:promotions','is:unread','-has:attachment','-subject:invoice','-subject:security']) assert(query.includes(term));
+    }
+  }
+  for (const data of [{group:'TRASH',age:7},{group:'review',age:-1},{group:'bills',age:7,query:'in:spam'}]) {
+    assert(!(await run('cleanup-scan', data)).ok);
+  }
+  const result = await run('cleanup-sample', {group:'check', ids:['ab1']});
+  assert.deepEqual(await result.json(), {samples:[{subject:'Hello'}]});
+  assert(calls.every(c => c.method === 'GET'));
+});
+
+test('cleanup accepts only exact signed pages or subsets for the connected Gmail account', async t => {
+  const { begin, post, flags, calls } = await setup(t);
+  flags.scope = filing;
+  const connect = async () => assert.match(await (await begin('gmail','connect-filing')).done(), /connected$/);
+  await connect();
+  const run = (action, extra) => post('gmail',action,undefined,undefined,{group:'check',...extra});
+  flags.list = () => ({messages:Array.from({length:500},(_,i)=>({ id:'1aaa12345678' + String(i).padStart(4,'0') }))});
+  const { pages:[batch] } = await (await run('cleanup-scan',{age:7})).json();
+  const move = changes => run('cleanup-move', {...batch,...changes});
+  for (const changes of [{ids:['foreign']},{ids:[]},{ids:[batch.ids[0],batch.ids[0]]},{group:'bills'},
+    {group:'trash'},{ticket:'bad'},{ids:[...batch.ids,'one-too-many']}]) assert(!(await move(changes)).ok);
+  assert(!calls.some(c=>c.method==='POST'));
+  assert.deepEqual(await (await move({})).json(), {accepted:500});
+  assert.equal(calls.at(-2).body.name,'Check First');
+  assert.deepEqual(calls.at(-1).body,{ids:batch.ids,addLabelIds:['Label_34'],removeLabelIds:['INBOX']});
+  flags.batchError = true;
+  assert(!(await move({ids:batch.ids.slice(0,2)})).ok);
+  flags.batchError = false;
+  await connect();
+  assert(!(await move({})).ok);
+  const fresh = await (await run('cleanup-scan',{age:30})).json();
+  const now = Date.now();
+  t.mock.method(Date,'now',()=>now+901000);
+  assert(!(await move(fresh.pages[0])).ok);
+  assert.equal(calls.filter(c=>c.method==='POST').length,3);
+});
+
+test('one preview covers 30k IDs without duplicate moves, skips changes and supports stopping', async () => {
+  const ids = Array.from({length:30017},(_,i)=>String(i));
+  let changed = false;
+  const request = async (action, { group, pageToken }) => {
+    assert.equal(action, 'cleanup-scan');
+    const start = Number(pageToken || 0);
+    const items = group === 'bills' ? ['1'] : group === 'review' ? ['1','2','2'] :
+      changed ? [...ids.slice(0,100),'new'] : ids;
+    if (changed && group==='review') items.splice(1,2,'3');
+    return {link:'same',pages:[{ids:items.slice(start,start+500),ticket:'sample'}],
+      next:items.length>start+500 ? String(start+500) : null};
+  };
+  const scan = (previous, stop=()=>false) => scanInbox(request,7,()=>{},stop,previous);
+  const first = await scan();
+  assert.equal(first.matches.size,30017);
+  assert.equal(first.matches.get('1'),'bills');
+  assert.equal(first.matches.get('2'),'review');
+  assert.equal(first.matches.get('3'),'check');
+  assert.equal(first.batches.flatMap(b=>b.ids).length,30017);
+  changed = true;
+  const current = await scan(first);
+  const moving = current.batches.flatMap(b=>b.ids);
+  assert.equal(moving.length,98);
+  for (const skipped of ['new','2','3','100']) assert(!moving.includes(skipped));
+  assert.equal(await scan(first,()=>true),undefined);
+  await assert.rejects(scan({...first,link:'different'}), /connection changed/);
 });

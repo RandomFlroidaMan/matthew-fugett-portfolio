@@ -1,5 +1,6 @@
+import { setupCleanup } from './cleanup.js';
 const boxes = ['microsoft', 'gmail'];
-const folders = { inbox: 'Inbox', review: 'Should Delete', bills: 'Bills Management' };
+const folders = { inbox: 'Inbox', review: 'Should Delete', check: 'Check First', bills: 'Bills Management' };
 const outcomes = {
   connected: 'Read access verified. Unlock to read your inbox.',
   expired: 'This sign-in expired or the connection changed. Start again from the dashboard.',
@@ -28,6 +29,8 @@ export function setupMail(getKey, task) {
     return value;
   }
 
+  const clearCleanup = setupCleanup((action, data) => request('gmail', action, data), task, folders);
+
   async function status(name) {
     const box = $(name);
     const label = box.querySelector('p');
@@ -37,6 +40,8 @@ export function setupMail(getKey, task) {
       box.querySelector('code').textContent = redirect;
       box.querySelector('.connect').hidden = !configured;
       if (name === 'gmail') {
+        clearCleanup();
+        $('inboxSort').hidden = !filing;
         $('allMail').hidden = $('gmailSearch').hidden = !linked;
         $('mailQuery').value = '';
         $('enableFiling').hidden = !configured;
@@ -94,6 +99,7 @@ export function setupMail(getKey, task) {
           '\n\nAEGIS will create the label if needed. No mail will be deleted.')) return;
         $('fileResult').textContent = '';
         await request('gmail', 'file', { id: message.id, folder, destination: target, mode });
+        clearCleanup();
         $('fileResult').textContent = (mode === 'move' ? 'Moved to ' : 'Added label ') + folders[target] + '.';
         await reload(folder);
         $('fileResult').scrollIntoView({ block: 'nearest' });

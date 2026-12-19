@@ -10,7 +10,7 @@ const graph = 'https://graph.microsoft.com/';
 const googleScope = 'https://www.googleapis.com/auth/gmail.readonly';
 const filingScope = ['messages.readonly', 'messages.modify', 'labels.readonly', 'labels.create']
   .map(s => 'https://www.googleapis.com/auth/gmail.' + s).join(' ');
-const folders = new Map([['inbox', 'Inbox'], ['review', 'Should Delete'], ['bills', 'Bills Management']]);
+const folders = new Map([['inbox', 'Inbox'], ['review', 'Should Delete'], ['check', 'Check First'], ['bills', 'Bills Management']]);
 const nonce = () => randomBytes(32).toString('base64url');
 const options = () => ({ cache: 'no-store', redirect: 'error', signal: AbortSignal.timeout(9000) });
 class MailError extends Error {}
@@ -121,7 +121,7 @@ async function callback(config, provider, req, res) {
   // Prove mailbox access before replacing any working connection. Discard the result.
   await read(provider.google ? gmail + '/messages?labelIds=INBOX&maxResults=1&fields=messages(id)' :
     inbox + '?$select=id&$top=1', tokens.access_token);
-  await store.put(provider.key, { refresh: tokens.refresh_token, client: provider.id, filing }, prev.revision);
+  await store.put(provider.key, { refresh: tokens.refresh_token, client: provider.id, filing, link: nonce() }, prev.revision);
   return 'connected';
 }
 
@@ -140,7 +140,7 @@ function gmailRow(msg) {
     unread: msg.labelIds?.includes('UNREAD') };
 }
 
-// Resolve only the two named user labels. Never pass a caller-supplied label ID to Google.
+// Resolve only the named user labels. Never pass a caller-supplied label ID to Google.
 async function labelMap(access) {
   const ids = new Map([['inbox', 'INBOX']]);
   const { labels } = await read(gmail + '/labels?fields=labels(id,name,type)', access);
@@ -159,6 +159,7 @@ async function gmailWrite(path, access, body) {
     body: JSON.stringify(body)
   });
   if (!response.ok) throw new MailError('Gmail did not confirm the change. Refresh the folder before trying again.');
+  if (path === '/messages/batchModify') return; // Gmail returns an empty success response.
   return response.json();
 }
 
@@ -171,14 +172,7 @@ function checkSource(msg, source) {
   }
 }
 
-async function fileMessage(access, id, folder, destination, mode) {
-  if (!folders.has(destination) || destination === folder || !['move', 'label'].includes(mode) ||
-      (mode === 'label' && destination === 'inbox')) throw new MailError('Choose a valid filing action.');
-  const ids = await labelMap(access);
-  const source = ids.get(folder);
-  const path = '/messages/' + encodeURIComponent(id);
-  const msg = await read(gmail + path + '?format=metadata&fields=id,labelIds', access);
-  checkSource(msg, source);
+async function ensureLabel(access, ids, destination) {
   let target = ids.get(destination);
   if (!target) {
     const name = folders.get(destination);
@@ -188,6 +182,18 @@ async function fileMessage(access, id, folder, destination, mode) {
     }
     target = created.id;
   }
+  return target;
+}
+
+async function fileMessage(access, id, folder, destination, mode) {
+  if (!folders.has(destination) || destination === folder || !['move', 'label'].includes(mode) ||
+      (mode === 'label' && destination === 'inbox')) throw new MailError('Choose a valid filing action.');
+  const ids = await labelMap(access);
+  const source = ids.get(folder);
+  const path = '/messages/' + encodeURIComponent(id);
+  const msg = await read(gmail + path + '?format=metadata&fields=id,labelIds', access);
+  checkSource(msg, source);
+  const target = await ensureLabel(access, ids, destination);
   const result = await gmailWrite(path + '/modify', access, {
     addLabelIds: [target], removeLabelIds: mode === 'move' ? [source] : []
   });
@@ -203,13 +209,78 @@ async function messageIds(access, source, query, pageToken, limit) {
   const params = new URLSearchParams({
     maxResults: limit, fields: 'messages(id),nextPageToken', includeSpamTrash: 'false'
   });
-  if (source === 'all') params.set('q', (query + ' -in:drafts').trim());
-  else params.set('labelIds', source);
+  if (source !== 'all') params.set('labelIds', source);
+  if (source === 'all' || query) params.set('q', (query + ' -in:drafts').trim());
   if (pageToken) params.set('pageToken', pageToken);
   const page = await read(gmail + '/messages?' + params, access);
   const next = page.nextPageToken || null;
   if (next && next === pageToken) throw new MailError('Gmail could not advance. Refresh the folder.');
   return { ids: (page.messages || []).map(m => m.id), next };
+}
+
+// Search in Gmail, without downloading 30,000 bodies or sending mail to AI.
+// The browser assigns overlapping IDs once in order: bills, review, check.
+const billSubjects = ['invoice', 'receipt', 'bill', 'billing', 'payment', 'autopay', 'statement',
+  '"amount due"', '"balance due"', '"past due"', '"order confirmation"', '"renewal notice"'];
+const sensitiveSubjects = ['security', 'account', 'alert', 'login', 'password', 'verification',
+  'appointment', 'medical', 'insurance', 'tax', 'order', 'refund', 'shipping', 'reservation'];
+const filters = new Map([
+  ['bills', '{' + billSubjects.map(t => 'subject:' + t).join(' ') + '}'],
+  ['review', 'is:unread category:promotions -has:attachment ' +
+    [...billSubjects, ...sensitiveSubjects].map(t => '-subject:' + t).join(' ')],
+  ['check', '']
+]);
+
+function connection(data) {
+  return data.link || createHash('sha256').update(data.refresh).digest('hex');
+}
+
+async function cleanup(config, link, access, body) {
+  const { action, group, ids, ticket, age, pageToken } = body;
+  const invalid = () => new MailError('Invalid or expired cleanup. Preview your inbox again.');
+  if (!filters.has(group)) throw invalid();
+  const scope = 'gmail-cleanup/' + link + '/' + group;
+  if (action === 'cleanup-scan') {
+    if (![0, 7, 30, 90].includes(age) || (pageToken !== undefined &&
+        (typeof pageToken !== 'string' || !pageToken || pageToken.length > 1024))) throw invalid();
+    const query = ['-is:starred -is:important -in:sent', age ? 'older_than:' + age + 'd' : '', filters.get(group)]
+      .filter(Boolean).join(' ');
+    const pages = [];
+    let token = pageToken;
+    const until = Date.now() + 6500;
+    for (let i = 0; i < 6; i++) {
+      const page = await messageIds(access, 'INBOX', query, token, 500);
+      const proof = seal(config, scope, { ids: page.ids, expires: Date.now() + 15 * 60000 });
+      pages.push({ ids: page.ids, ticket: proof.value });
+      token = page.next;
+      if (!token || Date.now() > until) break;
+    }
+    return { pages, next: token, link };
+  }
+  if (!Array.isArray(ids) || !ids.length || ids.length > 500 || new Set(ids).size !== ids.length ||
+      !ids.every(id => typeof id === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(id))) throw invalid();
+  if (action === 'cleanup-sample') {
+    if (ids.length > 3) throw invalid();
+    const samples = await Promise.all(ids.map(async id => {
+      const msg = await read(gmail + '/messages/' + id +
+        '?format=metadata&metadataHeaders=Subject&metadataHeaders=From&fields=id,labelIds,payload(headers)', access);
+      checkSource(msg, 'INBOX');
+      const { from, subject } = gmailRow(msg);
+      return { from, subject };
+    }));
+    return { samples };
+  }
+  // Only a subset of one recent provider page can be filed. Bind the page
+  // to its connected mailbox and destination. No client-supplied Gmail labels.
+  if (action !== 'cleanup-move' || typeof ticket !== 'string') throw invalid();
+  let batch;
+  try { batch = unseal(config, scope, { value: ticket }); } catch { throw invalid(); }
+  if (Date.now() >= batch.expires || !ids.every(id => batch.ids.includes(id))) throw invalid();
+  const target = await ensureLabel(access, await labelMap(access), group);
+  await gmailWrite('/messages/batchModify', access, {
+    ids, addLabelIds: [target], removeLabelIds: ['INBOX']
+  });
+  return { accepted: ids.length };
 }
 
 // Count only on request. Gmail resultSizeEstimate can be far below the real
@@ -293,7 +364,8 @@ async function manage(config, provider, body, res) {
   if (body.action === 'connect-filing' && provider.google) {
     return start(config, { ...provider, scope: filingScope }, revision, res);
   }
-  const listing = body.action === 'inbox' || (body.action === 'count' && provider.google);
+  const cleaning = filing && ['cleanup-scan', 'cleanup-sample', 'cleanup-move'].includes(body.action);
+  const listing = cleaning || body.action === 'inbox' || (body.action === 'count' && provider.google);
   if (!linked || (!listing && !['open', 'file'].includes(body.action))) throw new MailError('Connect your mailbox first.');
   const folder = body.folder ?? 'inbox';
   const all = provider.google && folder === 'all' && body.action !== 'file';
@@ -311,8 +383,9 @@ async function manage(config, provider, body, res) {
   if (filing) provider.scope = filingScope;
   const tokens = await exchange(provider, { grant_type: 'refresh_token', refresh_token: data.refresh });
   if (tokens.refresh_token && tokens.refresh_token !== data.refresh) {
-    await store.put(provider.key, { ...data, refresh: tokens.refresh_token }, revision);
+    await store.put(provider.key, { ...data, ...(filing && { link: connection(data) }), refresh: tokens.refresh_token }, revision);
   }
+  if (cleaning) return cleanup(config, connection(data), tokens.access_token, body);
   if (body.action === 'file') {
     return fileMessage(tokens.access_token, body.id, folder, body.destination, body.mode);
   }
@@ -341,8 +414,11 @@ export function mailHandler(name) {
         !matches(req.headers.authorization, 'Bearer ' + config.key)) return send(403, { error: 'Unlock AEGIS on the production domain.' });
     try {
       const raw = await rawBody(req);
-      if (!raw || raw.length > 2048) return send(400, { error: 'Invalid request.' });
-      return send(200, await manage(config, settings(name, config), JSON.parse(raw), res));
+      const body = raw && JSON.parse(raw);
+      if (!body || raw.length > (body.action === 'cleanup-move' ? 60000 : 2048)) {
+        return send(400, { error: 'Invalid request.' });
+      }
+      return send(200, await manage(config, settings(name, config), body, res));
     } catch (error) {
       return send(502, { error: error instanceof MailError ? error.message :
         'Mail temporarily unavailable. Retry or check the connection settings.' });

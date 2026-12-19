@@ -75,3 +75,12 @@ h2 { margin-right:auto; }
 #mail .mailTools button { width:auto; margin:0; font-size:.82rem; padding:.45rem .65rem; }
 .letters { scroll-margin-top:3.5rem; }
 .letters[aria-busy=true]::before { content:"Loading mail…"; display:block; color:var(--accent); }
+#inboxSort { margin-top:1rem; padding:1rem; background:#f2f7f5; border:1px solid #cedfd9; border-radius:.75rem; }
+#inboxSort h4 { margin:0 0 .35rem; color:var(--ink); font-size:1.05rem; }
+#inboxSort label { font-size:.88rem; }
+#inboxSort li { margin-bottom:.4rem; }
+#inboxSort input { width:1rem; height:1rem; vertical-align:middle; accent-color:var(--accent); margin:0 .5rem 0 0; }
+#sortStatus:not(:empty) { margin:.75rem 0 0; font-weight:600; }
+#sortResults > div { padding:.7rem; margin:.7rem 0; background:white; border-radius:.5rem; }
+#sortResults label { margin:0; color:var(--ink); }
+#sortResults ul { color:#526a74; }
