@@ -2,11 +2,13 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { createHash, randomBytes } from 'node:crypto';
+import twilio from 'twilio';
 import { scanInbox } from '../public/chats/cleanup.js';
 import gmail from '../api/gmail.js';
 import microsoft from '../api/microsoft.js';
 import calendarGoogle from '../api/calendar-google.js';
 import calendarMicrosoft from '../api/calendar-microsoft.js';
+import sms from '../api/sms.js';
 import { privateSettings, storage } from '../lib/private.js';
 import { officeIntent, officeReply, officeSettings, officeTime } from '../lib/office.js';
 
@@ -26,14 +28,15 @@ async function setup(t) {
   Object.assign(process.env, env);
   const server = createServer((req, res) => {
     req.headers.host = 'mail.example.org';
-    const handlers = { gmail, microsoft, 'calendar-google': calendarGoogle, 'calendar-microsoft': calendarMicrosoft };
+    const handlers = { gmail, microsoft, 'calendar-google': calendarGoogle, 'calendar-microsoft': calendarMicrosoft, sms };
     return handlers[req.url.split('?')[0].split('/').at(-1)](req, res);
   });
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   t.after(() => server.close());
   const local = globalThis.fetch;
   const api = 'http://127.0.0.1:' + server.address().port + '/api/';
-  const docs = new Map(), calls = [], tokens = [];
+  const docs = new Map(), calls = [], tokens = [], outbound = [];
+  const batchLabels = new Map();
   const flags = { labels: [{ type: 'user', id: 'Label_33', name: 'bills management' }], ids: ['INBOX', 'UNREAD', 'STARRED', 'Label_4'] };
   t.mock.method(globalThis, 'fetch', async (uri, opts) => {
     const url = new URL(uri);
@@ -45,6 +48,7 @@ async function setup(t) {
       const key = opts.body?.get('UniqueName') || url.pathname.split('/').at(-1);
       const doc = docs.get(key);
       if (opts.method === 'get') return doc ? Response.json(doc) : Response.json({ code: 20404 }, { status: 404 });
+      if (doc && opts.body.has('UniqueName')) return Response.json({}, { status: 409 });
       if (doc) assert.equal(opts.headers['If-Match'], doc.revision);
       const data = JSON.parse(opts.body.get('Data'));
       const saved = { data, revision: String(Number(doc?.revision || 0) + 1) };
@@ -54,8 +58,13 @@ async function setup(t) {
     if (['oauth2.googleapis.com', 'login.microsoftonline.com'].includes(url.hostname)) {
       assert.equal(opts.method, 'POST');
       tokens.push(Object.fromEntries(opts.body));
+      if (flags.tokenExpired) return Response.json({ error: 'invalid_grant' }, { status: 400 });
       return Response.json({ access_token: 'test-access', refresh_token: 'test-refresh-' + tokens.length,
         token_type: 'Bearer', scope: flags.scope || (url.hostname === 'oauth2.googleapis.com' ? google : 'Mail.Read') });
+    }
+    if (url.hostname === 'api.twilio.com' && url.pathname.endsWith('/Messages.json')) {
+      outbound.push(Object.fromEntries(opts.body));
+      return Response.json({ sid: 'SM' + '9'.repeat(32) }, { status: 201 });
     }
     calls.push({ url, method: opts.method, body: opts.body && JSON.parse(opts.body) });
     assert.equal(opts.headers.Authorization, 'Bearer test-access');
@@ -86,6 +95,11 @@ async function setup(t) {
       return Response.json(label);
     }
     if (url.pathname.endsWith('/messages/batchModify')) {
+      const { ids, addLabelIds, removeLabelIds } = JSON.parse(opts.body);
+      if (!flags.batchError && !flags.batchIgnored) {
+        for (const id of ids) batchLabels.set(id, [...new Set([...(batchLabels.get(id) || flags.ids), ...addLabelIds])]
+          .filter(label => !removeLabelIds.includes(label)));
+      }
       return new Response(null, { status: flags.batchError ? 403 : 204 });
     }
     if (/\/messages\/ab1\/(?:un)?trash$/.test(url.pathname)) {
@@ -99,15 +113,20 @@ async function setup(t) {
     if (url.pathname.endsWith('/modify')) {
       assert.equal(url.pathname, '/gmail/v1/users/me/messages/ab1/modify');
       const { addLabelIds, removeLabelIds } = JSON.parse(opts.body);
-      flags.ids = [...new Set([...flags.ids, ...addLabelIds])].filter(id => !removeLabelIds.includes(id));
-      return Response.json({ id:'ab1', labelIds:flags.ids });
+      const next = [...new Set([...(flags.ids || []), ...addLabelIds])].filter(id => !removeLabelIds.includes(id));
+      if (!flags.modifyIgnored) flags.ids = next;
+      return Response.json({ id:'ab1', labelIds:next });
     }
     if (url.pathname.endsWith('/labels/INBOX')) return Response.json({ messagesTotal: 30017 });
     if (url.pathname.endsWith('/messages')) {
       if (flags.list) return Response.json(flags.list(url.searchParams));
+      if (flags.filterByLabel && url.searchParams.has('labelIds') && !flags.ids?.includes(url.searchParams.get('labelIds'))) {
+        return Response.json({});
+      }
       return Response.json({ messages: [{ id: 'ab1' }] });
     }
-    return Response.json({ id: 'ab1', labelIds: flags.ids, internalDate: '1700000000000',
+    const messageId = url.pathname.split('/').at(-1);
+    return Response.json({ id: messageId, labelIds: batchLabels.get(messageId) || flags.ids, internalDate: '1700000000000',
       payload: { mimeType: 'multipart/alternative', headers: [{ name: 'subject', value: 'Hello' }], parts: [
         { mimeType: 'text/html', body: { data: Buffer.from('<img src="https://example.org">').toString('base64url') } },
         { mimeType: 'text/plain', body: { data: Buffer.from('Personal note').toString('base64url') } },
@@ -135,7 +154,11 @@ async function setup(t) {
     };
     return { params, done, url };
   }
-  return { calls, post, begin, tokens, docs, flags };
+  const sendSms = (fields, signature) => local(api + 'sms', {
+    method: 'POST', body: new URLSearchParams(fields),
+    headers: { 'x-twilio-signature': signature ?? twilio.getExpectedTwilioSignature(env.TWILIO_AUTH_TOKEN, origin + '/api/sms', fields) }
+  });
+  return { calls, post, begin, tokens, docs, flags, outbound, sendSms };
 }
 
 for (const name of ['gmail', 'microsoft']) {
@@ -482,7 +505,7 @@ test('counting 30,017 Gmail matches uses bounded ID pages without reading messag
   assert(calls.every(c => c.method === 'GET' && c.url.pathname.endsWith('/messages')));
 });
 
-test('Gmail All mail includes archived messages and cannot be used as a filing source', async t => {
+test('Gmail All mail includes archived messages and files them without touching unrelated labels', async t => {
   const { begin, flags, post, calls } = await setup(t);
   flags.scope = filing;
   assert.match(await (await begin('gmail','connect-filing')).done(), /connected$/);
@@ -492,7 +515,8 @@ test('Gmail All mail includes archived messages and cannot be used as a filing s
   assert.equal(page.messages.length, 1);
   assert.equal(page.total, null);
   assert.equal((await (await read('open')).json()).text, 'Personal note');
-  assert.equal((await read('file', {mode:'move',destination:'review'})).ok, false);
+  assert.equal((await read('file', {mode:'move',destination:'review'})).ok, true);
+  assert.deepEqual(flags.ids, ['Label_34']);
   for (const label of ['SPAM','TRASH','DRAFT']) {
     flags.ids = [label];
     assert.equal((await read('open')).ok, false);
@@ -500,7 +524,91 @@ test('Gmail All mail includes archived messages and cannot be used as a filing s
   for (const bad of [{query: 'a'.repeat(301)}, {pageToken:{}}, {pageToken:'a'.repeat(1025)}, {query:'abc',folder:'inbox'}]) {
     assert.equal((await read('inbox',bad)).ok, false);
   }
-  assert(calls.every(c => c.method === 'GET'));
+  assert.deepEqual(calls.filter(c => c.method === 'POST').map(c => c.url.pathname.split('/').at(-1)), ['labels','modify']);
+});
+
+test('a saved grant is checked and a write response alone never verifies a Gmail move', async t => {
+  const { begin, flags, post, calls } = await setup(t);
+  flags.scope = filing;
+  assert.match(await (await begin('gmail','connect-filing')).done(), /connected$/);
+  flags.tokenExpired = true;
+  const stale = await (await post('gmail', 'status', undefined, undefined, { check: true })).json();
+  assert.equal(stale.saved, true);
+  assert.match(stale.error, /expired this connection/);
+  flags.tokenExpired = false;
+  const ready = await (await post('gmail', 'status', undefined, undefined, { check: true })).json();
+  assert.equal(ready.error, undefined);
+
+  flags.modifyIgnored = true;
+  const misleading = await post('gmail', 'file', 'ab1', undefined, { folder:'inbox', destination:'bills', mode:'move' });
+  assert(!misleading.ok);
+  assert.match((await misleading.json()).error, /did not show the requested label change/);
+  assert(flags.ids.includes('INBOX'));
+  const readsAfterWrite = calls.slice(calls.findIndex(c => c.url.pathname.endsWith('/modify')) + 1);
+  assert(readsAfterWrite.every(c => c.method === 'GET' && c.url.pathname.endsWith('/messages/ab1')));
+  assert(readsAfterWrite.length >= 2);
+
+  flags.batchIgnored = true;
+  const scan = await (await post('gmail','cleanup-scan',undefined,undefined,{group:'check',age:7})).json();
+  const result = await post('gmail','cleanup-move',undefined,undefined,{group:'check',...scan.pages[0]});
+  assert(!result.ok);
+  assert.match((await result.json()).error, /did not show the requested label change/);
+});
+
+test('signed Twilio messages drive verified Gmail filing and provider-backed follow-ups', async t => {
+  const { begin, flags, calls, outbound, sendSms, post } = await setup(t);
+  flags.scope = filing;
+  flags.filterByLabel = true;
+  assert.match(await (await begin('gmail', 'connect-filing')).done(), /connected$/);
+  const cfg = privateSettings(env);
+  const store = await storage(cfg);
+  const service = 'MG' + 'a'.repeat(32);
+  await store.put('texts', { enabled: true, service, owner: cfg.owner, at: 42 });
+  const context = Symbol.for('@vercel/request-context');
+  const old = globalThis[context];
+  const pending = [];
+  globalThis[context] = { get: () => ({ waitUntil: task => pending.push(task) }) };
+  t.after(() => {
+    if (old) globalThis[context] = old;
+    else delete globalThis[context];
+  });
+  let sequence = 0;
+  function fields(body) {
+    return { AccountSid: cfg.sid, To: cfg.from, From: cfg.owner, MessagingServiceSid: service, NumMedia: '0',
+      Body: body, MessageSid: 'SM' + String(++sequence).padStart(32, '0') };
+  }
+  async function send(input) {
+    const before = outbound.length;
+    const reply = await sendSms(typeof input === 'string' ? fields(input) : input);
+    assert.equal(reply.status, 200);
+    assert.doesNotMatch(await reply.text(), /<Message/);
+    await Promise.all(pending.splice(0));
+    if (outbound.length === before) return;
+    assert.equal(outbound.length, before + 1);
+    assert.equal(outbound.at(-1).To, cfg.owner);
+    return outbound.at(-1).Body;
+  }
+  assert.match(await send('Can you see my shit?'), /Gmail replies are off/);
+  await officeSettings({ action:'office-settings', mail:['gmail'], calendar:'calendar-google',
+    zone:'America/New_York', minutes:30 }, store);
+  assert.match(await send('Can you see it now?'), /I can read your Gmail inbox/);
+  assert.match(await send('Show me'), /Gmail inbox[\s\S]*1\. Unread · Hello/);
+  const command = fields('Move the first one to Check First');
+  assert.equal((await sendSms(command, 'fake')).status, 403);
+  assert(flags.ids.includes('INBOX'));
+  assert.match(await send(command), /Moved “Hello” to Check First\. Verified in Gmail/);
+  assert.equal(await send(command), undefined);
+  assert.deepEqual(flags.ids, ['UNREAD','STARRED','Label_4','Label_34']);
+  const verifiedCall = calls.at(-1);
+  assert.equal(verifiedCall.method, 'GET');
+  assert.equal(verifiedCall.url.pathname, '/gmail/v1/users/me/messages/ab1');
+  const dashboard = async folder => (await (await post('gmail', 'inbox', undefined, undefined, { folder })).json()).messages;
+  assert.deepEqual(await dashboard('inbox'), []);
+  assert.equal((await dashboard('check'))[0].id, 'ab1');
+  assert.match(await send('#folder Check First'), /Gmail · Check First[\s\S]*Hello/);
+  assert.match(await send('Move 1 to Inbox'), /Moved “Hello” to Inbox\. Verified in Gmail/);
+  assert.equal((await dashboard('inbox'))[0].id, 'ab1');
+  assert.deepEqual(await dashboard('check'), []);
 });
 
 test('cleanup preview reads IDs only and checks Gmail scope, folder, age and sensitive subjects', async t => {
@@ -551,9 +659,10 @@ test('cleanup accepts only exact signed pages or subsets for the connected Gmail
   for (const changes of [{ids:['foreign']},{ids:[]},{ids:[batch.ids[0],batch.ids[0]]},{group:'bills'},
     {group:'trash'},{ticket:'bad'},{ids:[...batch.ids,'one-too-many']}]) assert(!(await move(changes)).ok);
   assert(!calls.some(c=>c.method==='POST'));
-  assert.deepEqual(await (await move({})).json(), {accepted:500});
-  assert.equal(calls.at(-2).body.name,'Check First');
-  assert.deepEqual(calls.at(-1).body,{ids:batch.ids,addLabelIds:['Label_34'],removeLabelIds:['INBOX']});
+  assert.deepEqual(await (await move({})).json(), {accepted:500,verified:2});
+  assert.equal(calls.at(-4).body.name,'Check First');
+  assert.deepEqual(calls.at(-3).body,{ids:batch.ids,addLabelIds:['Label_34'],removeLabelIds:['INBOX']});
+  assert(calls.slice(-2).every(c => c.method === 'GET'));
   flags.batchError = true;
   const denied = await move({ids:batch.ids.slice(0,2)});
   assert(!denied.ok);

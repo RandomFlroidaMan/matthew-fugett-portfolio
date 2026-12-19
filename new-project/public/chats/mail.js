@@ -25,7 +25,14 @@ export function setupMail(getKey, task) {
       body: JSON.stringify({ action, ...options })
     });
     const value = await res.json();
-    if (!res.ok) throw new Error(value.error || 'Check the connection and try again.');
+    if (!res.ok) {
+      const message = value.error || 'Check the connection and try again.';
+      if (name === 'gmail' && !action.startsWith('cleanup-') && action !== 'status') {
+        $('fileResult').textContent = message;
+        $('fileResult').scrollIntoView({ block: 'nearest' });
+      }
+      throw new Error(message);
+    }
     return value;
   }
 
@@ -36,13 +43,14 @@ export function setupMail(getKey, task) {
     const label = box.querySelector('p');
     label.textContent = 'Checking setup…';
     try {
-      const { configured, linked, saved, redirect, filing, trash } = await request(name, 'status');
+      const { configured, linked, saved, redirect, filing, trash, error } = await request(name, 'status', { check: true });
+      const available = linked && !error;
       box.querySelector('code').textContent = redirect;
       box.querySelector('.connect').hidden = !configured;
       if (name === 'gmail') {
         clearCleanup();
-        $('inboxSort').hidden = !filing;
-        $('allMail').hidden = $('gmailSearch').hidden = !linked;
+        $('inboxSort').hidden = !filing || !available;
+        $('allMail').hidden = $('gmailSearch').hidden = !available;
         $('mailQuery').value = '';
         $('enableFiling').hidden = !configured;
         $('enableFiling').textContent = trash ? 'Switch to filing only' : filing ? 'Reconnect filing' : 'Enable filing';
@@ -50,20 +58,20 @@ export function setupMail(getKey, task) {
         $('enableTrash').hidden = $('trashNotice').hidden = !configured;
         $('enableTrash').textContent = trash ? 'Reconnect Gmail Trash' : 'Enable Gmail Trash';
         for (const button of box.querySelectorAll('[data-folder]')) {
-          button.hidden = button.dataset.folder === 'trash' ? !trash : !filing;
+          button.hidden = !available || (button.dataset.folder === 'trash' ? !trash : !filing);
         }
         box.querySelector('.connect').textContent = filing ? 'Switch to read-only' :
           linked ? 'Reconnect read-only' : 'Connect read-only';
         box.querySelector('.letters').replaceChildren();
         $('fileResult').textContent = '';
       } else box.querySelector('.connect').textContent = linked ? 'Reconnect' : 'Connect Microsoft 365';
-      box.querySelector('.inbox').hidden = !linked;
+      box.querySelector('.inbox').hidden = !available;
       box.querySelector('.unlink').hidden = !saved;
-      if (!linked) box.querySelector('.letters').replaceChildren();
-      label.textContent = trash ? 'Connected · Gmail filing and Trash enabled' :
+      if (!available) box.querySelector('.letters').replaceChildren();
+      label.textContent = error || (trash ? 'Connected · Gmail filing and Trash enabled' :
         filing ? 'Connected · Gmail filing enabled' : linked ? 'Connected · Read only' :
         !configured ? 'Add the Vercel settings below to enable sign-in.' :
-        saved ? 'App settings changed. Please reconnect.' : 'Ready to sign in.';
+        saved ? 'App settings changed. Please reconnect.' : 'Ready to sign in.');
     } catch (error) {
       label.textContent = error.message;
     }
@@ -102,14 +110,15 @@ export function setupMail(getKey, task) {
       button.onclick = task(async () => {
         const target = destination.value;
         const prompt = mode === 'move'
-          ? 'Move this message from “' + folders[folder] + '” to “' + folders[target] + '”?'
-          : 'Add “' + folders[target] + '” and keep this message in “' + folders[folder] + '”?';
+          ? folder === 'all' ? 'File in “' + folders[target] + '” and clear Inbox if applicable?' :
+            'Move this message from “' + folders[folder] + '” to “' + folders[target] + '”?'
+          : 'Add “' + folders[target] + '” and keep the current labels?';
         if (!confirm(prompt + '\n\n' + (message.subject || '(No subject)').slice(0, 100) +
           '\n\nAEGIS will create the label if needed. No mail will be deleted.')) return;
         $('fileResult').textContent = '';
         await request('gmail', 'file', { id: message.id, folder, destination: target, mode });
         clearCleanup();
-        $('fileResult').textContent = (mode === 'move' ? 'Moved to ' : 'Added label ') + folders[target] + '.';
+        $('fileResult').textContent = (mode === 'move' ? 'Moved to ' : 'Added label ') + folders[target] + '. Verified in Gmail.';
         await reload(folder);
         $('fileResult').scrollIntoView({ block: 'nearest' });
       });
@@ -174,7 +183,7 @@ export function setupMail(getKey, task) {
       try { page = await request(name, 'inbox', { ...options, pageToken }); }
       finally { list.removeAttribute('aria-busy'); }
       const { messages, next } = page;
-      const filing = google && !all && folder !== 'trash' && !box.querySelector('[data-folder="review"]').hidden;
+      const filing = google && folder !== 'trash' && !box.querySelector('[data-folder="review"]').hidden;
       const trash = google && !box.querySelector('[data-folder="trash"]').hidden;
       const label = all ? (query ? 'Search results' : 'All mail') : folders[folder];
       list.replaceChildren();
@@ -250,9 +259,6 @@ export function setupMail(getKey, task) {
           return row;
         };
         list.append(pager());
-        if (pages.length > 1 || list.getBoundingClientRect().top < 0) {
-          list.scrollIntoView({ block: 'start' });
-        }
       }
       if (!messages.length && !next) list.append(query ? 'No matching mail.' : 'No messages in ' + label + '.');
       for (const message of messages) {
@@ -267,7 +273,7 @@ export function setupMail(getKey, task) {
         button.onclick = task(async () => {
           if (content.hidden) {
             const { text } = await request(name, 'open', { id: message.id, folder });
-            if (filing) content.append(filingControls(message, folder, loadFolder));
+            if (filing) content.append(filingControls(message, folder, target => loadFolder(target, target === 'all' ? query : '')));
             const body = document.createElement('article');
             body.textContent = text;
             content.append(body);
@@ -279,6 +285,7 @@ export function setupMail(getKey, task) {
         list.append(button, content);
       }
       if (google && messages.length && (pageToken || next)) list.append(pager());
+      list.scrollIntoView({ block: 'start' });
     }
     if (name === 'gmail') {
       $('allMail').onclick = task(() => loadFolder('all'));

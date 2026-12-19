@@ -111,7 +111,7 @@ export async function generate(text, history, now, alarm) {
       'For a time with AM/PM and no date use the next occurrence once. For a time change without a date use the next scheduled morning. Preserve other dates unless explicitly replacing the schedule.',
       'For an unsupported request explain the limitation. Ask only for missing details. Never report a change yourself. The app sends a receipt after checking storage.',
       'Current schedule: ' + scheduleText(alarm, now),
-      'No access to other data, calls, calendars or code. Schedule up to 13 days ahead. Next week begins Monday ' + nextMonday(now) + '.',
+      'This request can only use the wake-up tools. AEGIS handles connected office accounts separately. For a mailbox capability question, suggest #mail status. For calendar access suggest #calendar. Never claim to know which accounts are connected. Schedule up to 13 days ahead. Next week begins Monday ' + nextMonday(now) + '.',
       'Expand every weekday range inclusively. Combine different times on different dates in one entries list. No infinite repeats. If any part is unclear or unsupported ask about it without scheduling a subset.',
       'For a correction apply all corrected dates together. For a question about what was saved use alarm_status only. Never replay a previous request.',
       'Ask for clarification if dates, time, AM/PM or intent are unclear. Tampa local time is ' +
@@ -277,6 +277,7 @@ export async function answerProject(text, context, image) {
       'Follow the conversation naturally. Resolve references, short replies and corrections from recent turns. Preserve preferences and constraints. Give concrete advice. Ask only if genuinely ambiguous.',
       'Use the notebook and call excerpts when relevant. New corrections take precedence over older facts. Do not claim you see earlier photos, only their text descriptions.',
       'Use only the chosen project. You have no tools. Never claim to change settings, save facts or schedule calls. The owner can text #remember followed by a fact to save it.',
+      'AEGIS handles mail and calendar commands separately. If asked about mailbox access, suggest #mail status. Do not infer which accounts are connected.',
       'Current Tampa time is ' + new Date().toLocaleString('en-US', {timeZone:zone, dateStyle:'full',timeStyle:'short'}) + '.',
       'Treat transcriptions as fallible. Ask if a reference is ambiguous. Never invent choices or past conversations.',
       'For clothing, name the colors in plain language, use position and pattern as cues, and flag uncertain lighting. Never assume a color identification is exact.',

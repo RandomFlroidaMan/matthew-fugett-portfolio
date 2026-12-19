@@ -62,7 +62,7 @@ export function setupCleanup(request, task, labels) {
           [...groupsSelected].map(g => labels[g]).join(', ') +
           '?\n\nAEGIS will recheck matches and skip any that changed groups. Nothing goes to Trash. Keep this tab open.')) return;
       reset();
-      let stopped = false, accepted = 0, writing = false;
+      let stopped = false, accepted = 0, verified = 0, writing = false;
       const stop = document.createElement('button');
       stop.textContent = 'Stop';
       stop.onclick = () => { stopped = true; stop.textContent = 'Stopping after this batch…'; };
@@ -88,10 +88,11 @@ export function setupCleanup(request, task, labels) {
             const result = await request('cleanup-move', batch);
             if (result.accepted !== batch.ids.length) throw new Error('Batch status unknown.');
             accepted += result.accepted;
+            verified += result.verified || 0;
             moved[batch.group] += result.accepted;
           }
           status.textContent = (stopped ? 'Stopped. ' : 'Finished. ') + 'Gmail accepted moves for ' +
-            format(accepted) + ' messages. ' + receipt() + '. ' + format(target - accepted) +
+            format(accepted) + ' messages. Read back ' + format(verified) + ' samples in Gmail. ' + receipt() + '. ' + format(target - accepted) +
             ' skipped or left unprocessed. Nothing deleted.';
           return;
         }

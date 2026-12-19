@@ -3,7 +3,7 @@ import { createHmac } from 'node:crypto';
 import { projectReply } from './projects.js';
 import { fetchPhoto } from './photo.js';
 import { assistant, answerProject, interpretOffice, summarizeOfficeMail } from './assistant.js';
-import { officeIntent, officeReply } from './office.js';
+import { officeIntent, officeReply, recentMailAccount } from './office.js';
 import { change } from './private.js';
 
 const confirmation = 'You are subscribed to AEGIS messages. Message frequency varies. Message and data rates may apply. Reply HELP for help or STOP to unsubscribe.';
@@ -117,10 +117,13 @@ export async function replyToText(fields, config, store, generate, defer) {
     let answer;
     try {
       const text = (fields.Body || '').trim().slice(0, 1600);
+      const office = !media && officeIntent(text);
+      const recentAccount = !media && !office ? await recentMailAccount(text, store, data.at) : undefined;
       if (media > 1) answer = 'Send one photo at a time.';
-      else if (!media && officeIntent(text)) {
+      else if (office || recentAccount) {
         if (await enrolled()) {
-          answer = await officeReply(text, config, store, data.at, enrolled, digest, interpretOffice, summarizeOfficeMail);
+          answer = await officeReply(text, config, store, data.at, enrolled, digest, interpretOffice, summarizeOfficeMail,
+            Date.now(), recentAccount);
         }
         if (answer === undefined) return;
       } else if (media || !/^CONFIRM(?:\s+[0-9a-f]{6})?$/i.test(text)) {
@@ -131,7 +134,8 @@ export async function replyToText(fields, config, store, generate, defer) {
         answer = await assistant(text, config, store, data.at, enrolled, generate);
       }
     } catch {
-      answer = media ? 'I could not analyze this image. Try a single JPEG or PNG under 5 MB.' : 'I could not complete that request. Check Calls & chats for alarm status.';
+      answer = media ? 'I could not analyze this image. Try a single JPEG or PNG under 5 MB.' :
+        'I could not complete that request. If you asked me to change something, check its current status before retrying.';
     }
     if (answer && await enrolled()) return 'AEGIS: ' + answer + ' Reply STOP to unsubscribe.';
   }

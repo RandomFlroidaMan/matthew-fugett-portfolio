@@ -24,6 +24,7 @@
   ],
   "functions": {
     "api/sms.js": { "maxDuration": 300 },
+    "api/gmail.js": { "maxDuration": 60 },
     "api/realtime.js": {
       "maxDuration": 300
     },
