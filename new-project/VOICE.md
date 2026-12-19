@@ -147,8 +147,9 @@ scheduled texts and automatic call summaries are unsupported.
 
 SMS and private chat follow-ups use GPT-5.4 through OpenAI Responses with
 storage disabled. For model access errors the app tries GPT-4.1 mini.
-By default SMS context is separate from call history. Up to six exchanges fit in an
-encrypted Sync document with a 24-hour inactivity expiration. Text FORGET
+By default SMS context is separate from call history. Up to 20 exchanges fit in an
+encrypted Sync document, depending on message length. It expires after 24 hours
+of inactivity. Text FORGET
 to clear the context without changing the schedule. Providers can retain operational
 records under their policies.
 
@@ -185,8 +186,9 @@ encoded bytes per notebook. Draft project note copies a short AEGIS transcript
 into the currently selected notebook editor for review. Saving creates an
 independent copy. Erase notes by saving an empty notebook. No ChatGPT sync.
 
-Turn on sharing, choose a dedicated six-digit PIN and apply settings. Enable
-call history separately with everyone’s consent. For inbound owner calls,
+Choose Texts only or Calls and texts and apply settings. For Calls and texts,
+choose a dedicated six-digit PIN and enable call history separately with
+everyone’s consent. For inbound owner calls,
 Twilio collects the PIN before bridging. AEGIS stores a keyed digest. Five
 wrong attempts lock project access for the remainder of a 15-minute window.
 Press # to skip. Twilio may log digits, so never reuse a banking or device PIN.
@@ -197,14 +199,17 @@ test calls never use project memory. Ordinary history expires at 30 days.
 Project transcripts and notes are retained until manually deleted. Keep the
 access key and account settings stable, since encryption keys derive from them.
 
-The enrolled SMS owner can use all tags without the voice PIN. Text #projects,
-#remember #outfit I own a navy blazer, #outfit Which shoes go with it?, or
-#outfit FORGET. Unprefixed conversation uses the active project. Untagged
-alarm commands still use a separate assistant. Project calls and texts get
-notes, up to six recent SMS exchanges (24 hours), and the last 3,000 characters
-of each of the latest three matching calls among the last 100 saved calls.
-Changing notes resets recent text recall. No embeddings, automatic summaries
-or whole-account search. Delete individual transcripts from Private call chats.
+The enrolled SMS owner can use all tags without the voice PIN. Text #projects
+to list tags and #memory to see what is available for the current project.
+Text #outfit to switch to that notebook. Follow-ups stay there until another
+tag is used or after 24 hours of inactivity. Untagged alarm requests still use
+a separate assistant. Project texts use notes and up to 20 recent exchanges
+within the storage limit. The optional 30-day setting extends their inactivity
+expiration. Calls and texts mode also uses the last 3,000 characters of each
+of the latest three matching calls among the last 100 saved calls.
+Text #remember #outfit I own a navy blazer to append a note. Replacing existing
+notes clears previous text recall. Text #outfit FORGET to clear the recent texts.
+Delete individual transcripts from Private call chats.
 To pause retrieval turn off sharing. Explicitly erase notes and clear recent
 texts separately when deleting private information.
 

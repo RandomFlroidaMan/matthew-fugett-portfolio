@@ -371,7 +371,9 @@ test('cleanup accepts only exact signed pages or subsets for the connected Gmail
   assert.equal(calls.at(-2).body.name,'Check First');
   assert.deepEqual(calls.at(-1).body,{ids:batch.ids,addLabelIds:['Label_34'],removeLabelIds:['INBOX']});
   flags.batchError = true;
-  assert(!(await move({ids:batch.ids.slice(0,2)})).ok);
+  const denied = await move({ids:batch.ids.slice(0,2)});
+  assert(!denied.ok);
+  assert.match((await denied.json()).error, /Reconnect filing/);
   flags.batchError = false;
   await connect();
   assert(!(await move({})).ok);

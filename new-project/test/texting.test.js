@@ -191,3 +191,47 @@ test('enrolled SMS project notes are scoped and deduplicated', async t => {
   assert.equal((await projects({ action: 'memory-read', tag: 'outfit' }, cfg, store)).notes, 'My boots are brown.');
   assert.equal((await projects({ action: 'memory-read', tag: 'general' }, cfg, store)).notes, '');
 });
+
+test('overlapping texts wait for the earlier response before reading the conversation',async t=>{
+  const { messages } = providers(t);
+  const store = await storage(cfg);
+  await store.put('texts',{enabled:true,service:mg,owner:cfg.owner,at:42});
+  const tasks = [];
+  const defer = p => tasks.push(p);
+  let release, ready, later;
+  const firstStarted = new Promise(resolve=>{ ready=resolve; });
+  const firstPending = new Promise(resolve=>{ release=resolve; });
+  await replyToText({...incoming,Body:'List two colors'},cfg,store,async ()=>{
+    ready();
+    await firstPending;
+    return 'Red and blue';
+  },defer);
+  await firstStarted;
+  await replyToText({...incoming,Body:'What was the second?', MessageSid:'SM'+'2'.repeat(32)},cfg,store,async (_,turns)=>{
+    later=turns;
+    return 'Blue';
+  },defer);
+  await new Promise(resolve=>setTimeout(resolve,30));
+  assert.equal(later,undefined);
+  release();
+  await Promise.all(tasks);
+  assert.equal(later.at(-1).content,'Red and blue');
+  assert.equal(messages.length,2);
+  assert.match(messages[1].Body,/Blue/);
+  assert.deepEqual((await store.get('sms_order')).data.items,[]);
+});
+
+test('enrolled SMS memory settings, tags and follow-ups work through Twilio Sync',async t=>{
+  providers(t);
+  const store=await storage(cfg);
+  await store.put('texts',{enabled:true,service:mg,owner:cfg.owner,at:123});
+  let seq=0;
+  const send=Body=>replyToText({...incoming,Body,MessageSid:'SM'+String(++seq).padStart(32,'0')},cfg,store,assert.fail);
+  assert.match(await send('#memory'),/memory is off/);
+  await projects({action:'memory-settings',enabled:false,textOnly:true,active:'general',photos:false,longer:true},cfg,store);
+  assert.match(await send('#outfit'),/Now texting in #outfit/);
+  assert.match(await send('Remember that my jacket is blue.'),/Saved a note in #outfit/);
+  assert.match(await send('#memory'),/#outfit.*Saved notes.*30 days/);
+  assert.match(await send('ALARM'),/Morning calls are off/);
+  assert.match(await send('FORGET'),/Cleared recent texts for #outfit/);
+});

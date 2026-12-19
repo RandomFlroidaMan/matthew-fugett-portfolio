@@ -158,6 +158,12 @@ async function gmailWrite(path, access, body) {
     ...options(), method: 'POST', headers: { Authorization: 'Bearer ' + access, 'Content-Type': 'application/json' },
     body: JSON.stringify(body)
   });
+  if (response.status === 401 || response.status === 403) {
+    throw new MailError('Gmail denied the filing change. Choose Reconnect filing and check the permissions Google requests.');
+  }
+  if (response.status === 429) {
+    throw new MailError('Gmail is limiting filing requests. Wait a minute, then preview the remaining inbox again.');
+  }
   if (!response.ok) throw new MailError('Gmail did not confirm the change. Refresh the folder before trying again.');
   if (path === '/messages/batchModify') return; // Gmail returns an empty success response.
   return response.json();

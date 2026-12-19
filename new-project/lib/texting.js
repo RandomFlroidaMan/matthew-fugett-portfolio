@@ -1,3 +1,4 @@
+import { inOrder } from './text-memory.js';
 import { createHmac } from 'node:crypto';
 import { projectReply } from './projects.js';
 import { fetchPhoto } from './photo.js';
@@ -116,7 +117,7 @@ export async function replyToText(fields, config, store, generate, defer) {
     try {
       const text = (fields.Body || '').trim().slice(0, 1600);
       if (media > 1) answer = 'Send one photo at a time.';
-      else if (media || !/^(ALARMS?\??|STOP MORNINGS|CONFIRM(?:\s+[0-9a-f]{6})?)$/i.test(text)) {
+      else if (media || !/^CONFIRM(?:\s+[0-9a-f]{6})?$/i.test(text)) {
         answer = await projectReply(text, config, store, data.at, enrolled, answerProject,
           media ? () => fetchPhoto(config, fields) : null);
       }
@@ -130,9 +131,13 @@ export async function replyToText(fields, config, store, generate, defer) {
   }
   if (!defer) return processText();
   // Return empty TwiML promptly. The model may take longer than Twilio's webhook timeout.
-  defer(processText().then(async body => {
-    if (body) await store.client.messages.create({
+  async function send(body) {
+    if (body && await enrolled()) await store.client.messages.create({
       messagingServiceSid: data.service, from: config.from, to: config.owner, body
     });
-  }).catch(() => console.warn('SMS response unavailable.')));
+  }
+  defer(inOrder(store, digest, async () => {
+    if (await enrolled()) await send(await processText());
+  }).then(done => done || send('AEGIS: Your text timed out waiting for an earlier reply. Please resend. Reply STOP to unsubscribe.'))
+    .catch(() => console.warn('SMS response unavailable.')));
 }

@@ -46,7 +46,7 @@
     <section class="feature">
       <details id="library">
         <summary>Project memory <span id="memoryBadge">Set up</span></summary>
-        <p>Give calls and texts a shared notebook. Select a project for ordinary texts and incoming calls, or text a tag for one question.</p>
+        <p>Start with Texts only or share a notebook with PIN-protected calls. Text a project tag once to keep follow-ups in that project.</p>
         <div class="status" id="memoryStatus" role="status"></div>
         <div id="memoryBody" hidden>
           <label for="projectSelect">Project notebook</label>
@@ -61,19 +61,35 @@
           <label for="projectNew">New project tag (optional)</label>
           <input id="projectNew" type="text" maxlength="24" placeholder="e.g. garden" autocapitalize="none">
           <small>Start with a letter. Use letters, numbers, dashes or underscores.</small>
-          <label class="choice"><input type="checkbox" id="memoryOn"> Share the selected project across calls and texts</label>
+          <label for="memoryMode">Use project memory for</label>
+          <select id="memoryMode">
+            <option value="off">Off</option>
+            <option value="text">Texts only</option>
+            <option value="both">Calls and texts</option>
+          </select>
+          <label class="choice"><input type="checkbox" id="longerMemory"> Keep recent project texts for 30 days of inactivity</label>
+          <small>Default is 24 hours. Up to 20 exchanges fit per project, fewer for long messages. Saved notes stay until you erase them.</small>
+          <div id="pinControls" hidden>
           <label for="memoryPin">Six-digit project PIN</label>
           <input type="password" autocomplete="new-password" id="memoryPin" maxlength="6" inputmode="numeric">
           <small>Use a new PIN only for AEGIS. Turn on <strong>Save my incoming calls</strong> under Private call chats, then enter this PIN on the keypad. Press # to skip saving and memory.</small>
+          </div>
           <label class="choice"><input type="checkbox" id="photoOn"> Allow photo questions by MMS</label>
           <small>With memory on, PIN calls and notes stay encrypted in Twilio Sync until deleted. Only enable transcription with everyone’s permission. AEGIS sends relevant text and enabled photos to OpenAI. Your enrolled phone can access projects by text without the PIN. Turn off sharing to pause recall. Saved material remains until you delete it.</small>
           <button id="saveLibrary" class="primary">Apply project settings</button>
           <p id="libraryResult" role="status"></p>
+          <details class="tips" id="recentMessages">
+            <summary>Recent texts in this notebook</summary>
+            <small>Reload the notebook to see new exchanges. Text FORGET in this project to clear the recent conversation.</small>
+            <div id="recentTurns"></div>
+          </details>
           <details class="tips"><summary>Try these texts</summary>
+            <p><strong>#memory</strong> checks which project and history are in use.</p>
+            <p><strong>#remember</strong> by itself saves the last project answer as a note.</p>
             <p><strong>#outfit</strong> What shoes go with my charcoal trousers?</p>
             <p><strong>#remember #spanish</strong> Use informal Mexican Spanish.</p>
             <p><strong>#logos</strong> What was the second option we discussed?</p>
-            <small>Text #projects for your tags. Text #outfit FORGET to clear that project’s recent texts. Use untagged texts for alarm commands.</small>
+            <small>Text #projects for your tags. Use #general to switch back. After 24 hours of inactivity texts use the dashboard default. Text #outfit FORGET to clear that project’s recent texts. Use untagged texts for alarm commands.</small>
           </details>
         </div>
       </details>
@@ -146,7 +162,7 @@
         </div>
         <div id="inboxSort" hidden>
           <h4>Inbox cleanup</h4>
-          <p>Preview your whole inbox in one pass. Starred, important, sent and draft messages stay put.</p>
+          <p>Preview eligible inbox mail, then choose which groups to move. Gmail shows moved messages under their new labels in the sidebar and in AEGIS. Starred, important, sent and draft messages stay put.</p>
           <label for="sortAge">Include inbox mail</label>
           <select id="sortAge">
             <option value="7">Older than 7 days</option>
@@ -234,7 +250,7 @@
         <button id="enableSms" class="primary">I said yes · Send confirmation</button>
       </div>
       <button id="stopSms" hidden>Turn off replies</button>
-      <small>Text “Wake me up tomorrow at 5 AM” to set that morning immediately in Tampa time. You can combine dates up to 13 days ahead, such as “Set alarms for tomorrow at 5 AM and Monday–Friday next week at 6 AM.” AEGIS texts back what it saved. Text <strong>ALARM</strong> to check your schedule or <strong>STOP MORNINGS</strong> to cancel all morning calls. <strong>STOP</strong> alone unsubscribes you from texts and leaves alarms in place. Text <strong>FORGET</strong> to clear recent SMS context. AEGIS remembers up to six exchanges for 24 hours after your last conversation. Longer replies can cost multiple SMS segments. Owner only. <a href="/sms-consent/">SMS consent</a> · <a href="/privacy/">Privacy</a> · <a href="/terms/">Terms</a></small>
+      <small>Text “Wake me up tomorrow at 5 AM” to set that morning immediately in Tampa time. You can combine dates up to 13 days ahead, such as “Set alarms for tomorrow at 5 AM and Monday–Friday next week at 6 AM.” AEGIS texts back what it saved. Text <strong>ALARM</strong> to check your schedule or <strong>STOP MORNINGS</strong> to cancel all morning calls. <strong>STOP</strong> alone unsubscribes you from texts and leaves alarms in place. Text <strong>FORGET</strong> to clear recent SMS context. AEGIS uses up to 20 exchanges within a size limit. Standard history expires after 24 hours of inactivity. Project memory offers a 30-day option. Longer replies can cost multiple SMS segments. Owner only. <a href="/sms-consent/">SMS consent</a> · <a href="/privacy/">Privacy</a> · <a href="/terms/">Terms</a></small>
     </section>
     <section>
       <h2>Private call chats</h2>

@@ -84,3 +84,7 @@ h2 { margin-right:auto; }
 #sortResults > div { padding:.7rem; margin:.7rem 0; background:white; border-radius:.5rem; }
 #sortResults label { margin:0; color:var(--ink); }
 #sortResults ul { color:#526a74; }
+#recentTurns { max-height:18rem; overflow:auto; white-space:pre-wrap; overflow-wrap:anywhere; font-size:.85rem; }
+#recentTurns p { background:white; padding:.65rem; border-radius:.5rem; }
+#recentTurns strong { color:var(--accent); }
+#memoryMode { margin-bottom:.4rem; }

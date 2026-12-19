@@ -61,6 +61,13 @@ test('sharing starts off, tags stay isolated, edits reject stale notes, disablin
     assert.equal(context.notes,'');
     return 'Zapatos';
   });
+  await sms('And how do you say boots?', async (_,context)=>{
+    assert.equal(context.project,'spanish');
+    assert.equal(context.notes,'');
+    assert.equal(context.texts.at(-1).content,'Zapatos');
+    return 'Botas';
+  });
+  assert.match(await sms('#outfit'), /Now texting in #outfit/);
   await sms('What should I wear?', async (_,context)=>{
     assert.equal(context.notes,'Brown shoes');
     assert.deepEqual(context.texts,[]);
@@ -184,4 +191,89 @@ test('Google routes select the fastest current estimate, speak only on attempt o
   assert.equal(await morningBrief(store,now,'test'),'');
   await commute({action:'commute-clear'},store,now,'test');
   assert.equal((await store.get('commute')).data,null);
+});
+
+test('text-only memory keeps follow-ups and appended facts together, never retrieving calls', async () => {
+  const { run, store, sms, call } = fixture();
+  await call('outfit', 'old PIN call');
+  await store.put('texts', {enabled:true, at:123, owner:config.owner});
+  await run('memory-settings', {enabled:false, textOnly:true, active:'general', photos:false, longer:true});
+  assert.match(await sms('#memory'), /#general.*30 days/);
+  assert.match(await sms('#outfit Two options for dinner?', async (_,context) => {
+    assert.deepEqual(context.calls, []);
+    return 'One: navy. Two: grey.';
+  }), /Two: grey/);
+  assert.match(await sms('Remember that I own brown shoes.'), /Saved a note in #outfit/);
+  assert.match(await sms('And the second one for a 6 AM meeting?', async (_,context) => {
+    assert.equal(context.notes, 'I own brown shoes.');
+    assert.equal(context.texts.at(-1).content,'One: navy. Two: grey.');
+    return 'Grey trousers with brown shoes.';
+  }), /Grey trousers/);
+  assert.match(await sms('#remember'), /Saved a note/);
+  assert.match(await sms('#memory'), /#outfit.*2 recent exchanges.*0 recent call/);
+  const state = await run('memory-read', {tag:'outfit'});
+  assert.equal(state.focus,'outfit');
+  assert.match(state.notes,/Grey trousers/);
+  assert.equal(state.texts.length,4);
+  await run('memory-save', {tag:'outfit',revision:state.revision,notes:state.notes+'\nAdd belt'});
+  assert.equal((await run('memory-read',{tag:'outfit'})).texts.length,4);
+  const saved = await run('memory-read',{tag:'outfit'});
+  await run('memory-save',{tag:'outfit',revision:saved.revision,notes:''});
+  assert.deepEqual((await run('memory-read',{tag:'outfit'})).texts,[]);
+  assert.equal((await store.get('consent')).data.library.enabled,false);
+});
+
+test('private projects never leak into alarm corrections or other enrollments', async () => {
+  const { enable, store, sms } = fixture();
+  await enable('general');
+  await sms('#logos Rate the shield', async ()=>'Consider a gold border.');
+  for (const text of ['Wake me tomorrow at 5 AM','And next week?', 'Make that 6 instead.', 'ALARM']) {
+    assert.equal(await sms(text),undefined);
+  }
+  await sms('Which border did you suggest?', async (_,context)=>{
+    assert.equal(context.project, 'logos');
+    assert.match(context.texts.at(-1).content, /gold/);
+    return 'Gold';
+  });
+  assert.match(await sms('#projects'),/Texting in #logos/);
+  await projectReply('Another question',config,store,124,async()=>true,async (_,ctx)=>{
+    assert.equal(ctx.project,'general');
+    assert.deepEqual(ctx.texts,[]);
+    return 'New enrollment';
+  });
+  assert.match(await sms('#logos FORGET'),/Cleared/);
+  assert.match(await sms('#logos #memory'), /0 recent exchanges/);
+});
+
+test('project retention expires independently of saved notes and short-lived SMS focus', async () => {
+  const { store, run } = fixture();
+  const start = Date.now();
+  const ask = (text, days, answer=assert.fail) => projectReply(text,config,store,123,async()=>true,answer,null,start+days*86400000);
+  await run('memory-settings',{enabled:false, textOnly:true, longer:true,active:'general',photos:false});
+  await ask('#remember #spanish informal',0);
+  await ask('Translate Hello',0,async ()=>'Hola');
+  assert.match(await ask('#memory',2),/#general/);
+  assert.match(await ask('#spanish #memory',2),/1 recent exchange/);
+  assert.match(await ask('#spanish #memory',31),/0 recent exchanges.*Saved notes/);
+  await run('memory-settings',{enabled:false,textOnly:true,active:'general',photos:false});
+  await ask('Another question',0,async ()=>'Short history');
+  assert.match(await ask('#memory',2),/0 recent exchanges.*24 hours/);
+});
+
+test('model receives prior project texts as alternating turns and notes as background only',async t=>{
+  process.env.OPENAI_API_KEY='fake';
+  const texts=[{role:'user',content:'What should I wear?'},{role:'assistant',content:'A navy blazer.'}];
+  let params;
+  t.mock.method(globalThis,'fetch',async (_,opts)=>{
+    params=JSON.parse(opts.body);
+    return Response.json({object:'response',status:'completed',output:[{type:'message',content:[{type:'output_text',text:'Brown shoes.'}]}]});
+  });
+  try {
+    await answerProject('And shoes?',{project:'outfit',notes:'I own boots',texts});
+    assert.deepEqual(params.input.slice(1,3),texts);
+    assert.equal(params.input.at(-1).content[0].text,'And shoes?');
+    assert.deepEqual(JSON.parse(params.input[0].content), {project:'outfit',notes:'I own boots'});
+    assert.equal(params.tools,undefined);
+    assert.equal(params.store,false);
+  } finally { delete process.env.OPENAI_API_KEY; }
 });

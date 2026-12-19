@@ -129,9 +129,9 @@ test('a context write conflict does not suppress the receipt for a verified acti
 
 test('short SMS context is bounded, expires and can be forgotten', async () => {
   const { ask, time } = setup();
-  for (let i = 0; i < 9; i++) {
+  for (let i = 0; i < 23; i++) {
     await ask('follow-up ' + i, async (_, turns) => {
-      assert.equal(turns.length, Math.min(i, 6) * 2);
+      assert.equal(turns.length, Math.min(i, 20) * 2);
       if (i) assert.equal(turns.at(-1).content, 'answer ' + (i - 1));
       return 'answer ' + i;
     });

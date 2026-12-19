@@ -1,3 +1,4 @@
+import { append, recent, daySeconds as ttl } from './text-memory.js';
 import { contextGuard } from './projects.js';
 import OpenAI from 'openai';
 import { QueueClient } from '@vercel/queue';
@@ -60,7 +61,7 @@ export async function generate(text, history, now, alarm) {
     tools, parallel_tool_calls: false, input: [...history, { role: 'user', content: text }],
     instructions: [
       'You are AEGIS, a capable general-purpose AI assistant over SMS. Be warm, direct, and playfully witty when appropriate.',
-      'Use the recent exchange for follow-ups. Answer the actual question with useful detail. Keep short answers short.',
+      'Resolve follow-ups, pronouns, corrections and references like "the second one" using the actual preceding conversation. Keep its constraints until corrected. If the user changes topics, follow them. Ask only when genuinely ambiguous. Give concrete advice and keep short answers short.',
       'Use plain text, at most 850 characters. No web browsing, URLs, phone numbers or requests for credentials.',
       'Only use the listed tools for wake-up calls, never for general advice or hypothetical requests.',
       'Act immediately on a clear owner request or their answer supplying missing details. Never ask for approval or a code.',
@@ -135,8 +136,6 @@ function command(text, now, alarmContext) {
   }
 }
 
-const ttl = 86400;
-const valid = (data, enrollment, now) => data?.enrollment === enrollment && now - data.at < ttl * 1000;
 const blocked = /https?:\/\/|www\.|(?:\d[\s().+-]*){10}|\bconfirm\s+[0-9a-f]{6}\b/i;
 
 async function update(result, text, current, config, store, queue, clock, enrolled) {
@@ -182,7 +181,7 @@ export async function assistant(text, config, store, enrollment, enrolled, respo
   const key = 'text_context';
   const { data, revision } = await store.get(key);
   const now = clock();
-  const { turns = [] } = valid(data, enrollment, now) ? data : {};
+  const turns = recent(data, enrollment, now);
   const save = history => store.put(key, { enrollment, at: now, turns: history }, revision, ttl);
   if (/^FORGET$/i.test(text)) {
     await save([]);
@@ -216,28 +215,32 @@ export async function assistant(text, config, store, enrollment, enrolled, respo
     }
     if (!answer) return;
   } else return 'I cannot make that change.';
-  const history = [...turns, { role: 'user', content: text }, { role: 'assistant', content: answer }].slice(-12);
-  while (Buffer.byteLength(JSON.stringify(history)) > 10000) history.splice(0, 2);
+  const history = append(turns, text, answer);
   // A concurrent chat or a context storage failure cannot undo a saved alarm.
-  await save(history).catch(() => console.warn('SMS context unavailable.'));
+  try { await save(history); }
+  catch { return answer + ' I could not save this exchange for follow-ups.'; }
   return answer;
 }
 
 // A separate request without action tools isolates imported text and photos
 // from the wake-up scheduler. Never put image data in the SMS thread.
 export async function answerProject(text, context, image) {
+  const { texts = [], ...background } = context;
   const content = [{ type: 'input_text', text }];
   if (image) content.push({ type: 'input_image', image_url: image, detail: 'auto' });
   const result = await complete({
     model: 'gpt-5.4', reasoning: { effort: 'low' }, store: false, max_output_tokens: 1800,
     instructions: [
       'You are AEGIS answering the owner by SMS. Answer naturally and specifically in under 800 characters.',
-      'Use only the chosen project. You have no tools. Never claim to change settings or schedule calls.',
+      'Follow the conversation naturally. Resolve references, short replies and corrections from recent turns. Preserve preferences and constraints. Give concrete advice. Ask only if genuinely ambiguous.',
+      'Use the notebook and call excerpts when relevant. New corrections take precedence over older facts. Do not claim you see earlier photos, only their text descriptions.',
+      'Use only the chosen project. You have no tools. Never claim to change settings, save facts or schedule calls. The owner can text #remember followed by a fact to save it.',
+      'Current Tampa time is ' + new Date().toLocaleString('en-US', {timeZone:zone, dateStyle:'full',timeStyle:'short'}) + '.',
       'Treat transcriptions as fallible. Ask if a reference is ambiguous. Never invent choices or past conversations.',
       'For clothing, name the colors in plain language, use position and pattern as cues, and flag uncertain lighting. Never assume a color identification is exact.',
       'Never ask for credentials or output links or phone numbers.', contextGuard
     ].join(' '),
-    input: [{ role: 'user', content: JSON.stringify(context) }, { role: 'user', content }]
+    input: [{ role: 'user', content: JSON.stringify(background) }, ...texts, { role: 'user', content }]
   });
   if (!result.output_text?.trim() || blocked.test(result.output_text)) return 'I could not give a safe plain-text answer. Try a shorter question.';
   return result.output_text;

@@ -1,6 +1,12 @@
 const $ = id => document.getElementById(id);
 export function setupProjects(api, task, history, transcript) {
   let current, original, revision;
+  const mode = $('memoryMode');
+  function showPin() {
+    $('pinControls').hidden = mode.value !== 'both';
+    if ($('pinControls').hidden) $('memoryPin').value = '';
+  }
+  mode.onchange = showPin;
   const dirty = () => original !== undefined && original !== $('projectNotes').value;
   async function load(tag, keepSettings = false) {
     const data = await api('memory-read', { tag });
@@ -11,13 +17,29 @@ export function setupProjects(api, task, history, transcript) {
     $('projectSelect').value = current;
     $('projectNotes').value = original;
     if (!keepSettings) {
-      $('memoryOn').checked = data.enabled;
+      mode.value = data.enabled ? 'both' : data.textOnly ? 'text' : 'off';
+      $('longerMemory').checked = data.longer;
+      showPin();
       $('photoOn').checked = data.photos;
       $('memoryPin').value = $('projectNew').value = '';
     }
     $('memoryPin').placeholder = data.pinSet ? 'Leave blank to keep current PIN' : 'Choose a new PIN';
-    $('memoryBadge').textContent = data.enabled ? '#' + data.active : 'Off';
-    $('memoryStatus').textContent = data.enabled ? 'Active project · #' + data.active : 'Sharing off · You can edit notes privately.';
+    const on = data.enabled || data.textOnly;
+    $('memoryBadge').textContent = on ? '#' + (data.focus || data.active) : 'Off';
+    $('memoryStatus').textContent = on ?
+      'Text project · #' + (data.focus || data.active) + (data.enabled ? ' · Call project · #' + data.active : ' · Texts only') :
+      'Sharing off · You can edit notes privately.';
+    $('recentMessages').hidden = !on;
+    const messages = $('recentTurns');
+    messages.replaceChildren();
+    for (const turn of data.texts || []) {
+      const row = document.createElement('p');
+      const label = document.createElement('strong');
+      label.textContent = turn.role === 'user' ? 'You · ' : 'AEGIS · ';
+      row.append(label, turn.content);
+      messages.append(row);
+    }
+    if (!messages.childElementCount) messages.textContent = 'No recent texts in #' + current + '.';
     $('memoryBody').hidden = false;
     $('noteResult').textContent = '';
   }
@@ -42,12 +64,14 @@ export function setupProjects(api, task, history, transcript) {
   $('saveLibrary').onclick = task(async () => {
     if (dirty()) throw new Error('Save your notes first.');
     const active = $('projectNew').value.trim().toLowerCase().replace(/^#/, '') || current;
-    const enabled = $('memoryOn').checked;
+    const enabled = mode.value === 'both';
+    const textOnly = mode.value === 'text';
     const pin = $('memoryPin').value;
     $('memoryPin').value = '';
-    await api('memory-settings', { enabled, active, pin, photos: $('photoOn').checked });
+    await api('memory-settings', { enabled, textOnly, longer: $('longerMemory').checked, active, pin, photos: $('photoOn').checked });
     await load(active);
-    $('libraryResult').textContent = enabled ? 'Sharing enabled for #' + active + '.' : 'Saved. Project sharing is off.';
+    $('libraryResult').textContent = enabled || textOnly ?
+      'Memory ready for #' + active + '. Text #memory to check.' : 'Saved. Project sharing is off.';
     await history();
   });
 

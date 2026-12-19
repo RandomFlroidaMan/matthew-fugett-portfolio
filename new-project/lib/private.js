@@ -135,13 +135,13 @@ export async function storage(config, initialize = false) {
 }
 
 // Sync's conditional updates serialize overlapping queue deliveries and owner actions.
-export async function change(store, key, update) {
+export async function change(store, key, update, ttl) {
   for (let tries = 0; tries < 4; tries++) {
     const { data, revision } = await store.get(key);
     const next = update(data);
     if (!next) return null;
     try {
-      await store.put(key, next, revision);
+      await store.put(key, next, revision, ttl);
       return next;
     } catch (error) {
       if (![409, 412].includes(error.status)) throw error;

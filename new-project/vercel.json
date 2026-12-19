@@ -23,6 +23,7 @@
     }
   ],
   "functions": {
+    "api/sms.js": { "maxDuration": 300 },
     "api/realtime.js": {
       "maxDuration": 300
     },
