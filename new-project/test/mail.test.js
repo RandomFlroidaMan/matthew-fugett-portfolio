@@ -71,6 +71,10 @@ async function setup(t) {
     }
     calls.push({ url, method: opts.method, body: opts.body && JSON.parse(opts.body) });
     assert.equal(opts.headers.Authorization, 'Bearer test-access');
+    if (url.hostname === 'gmail.googleapis.com' && flags.gmailReadFailure) {
+      const failure = flags.gmailReadFailure(url);
+      if (failure) return Response.json({ error: failure }, { status: 403 });
+    }
     if (flags.denied || (flags.denyMicrosoftContacts && url.pathname.endsWith('/contacts'))) {
       return Response.json({ error: 'private detail' }, { status: 403 });
     }
@@ -567,6 +571,53 @@ test('a saved grant is checked and a write response alone never verifies a Gmail
   const scan = await (await post('gmail','cleanup-scan',undefined,undefined,{group:'check'})).json();
   const result = await post('gmail','cleanup-move',undefined,undefined,{group:'check',ids:['ab1'],ticket:scan.ticket});
   assert.deepEqual(await result.json(), {verified:0,skipped:0,uncertain:1});
+});
+
+test('Gmail access checks distinguish search denial from header denial without changing email', async t => {
+  const { begin, flags, post, calls } = await setup(t);
+  flags.scope = trashScope;
+  assert.match(await (await begin('gmail', 'connect-trash')).done(), /connected$/);
+  flags.gmailReadFailure = url => {
+    if (url.searchParams.get('q')?.includes('subject:invoice')) return {
+      message: 'Private provider data',
+      details: [{ reason: 'ACCESS_TOKEN_SCOPE_INSUFFICIENT', metadata: { consumer: 'private-project' } }]
+    };
+    if (url.searchParams.get('format') === 'metadata') return {
+      message: 'Private message details', errors: [{ reason: 'domainPolicy' }]
+    };
+  };
+  const summary = await (await post('gmail', 'status', undefined, undefined, { check: true })).json();
+  assert.equal(summary.linked, true);
+  assert.equal(summary.error, undefined);
+  const denied = await post('gmail', 'cleanup-scan', undefined, undefined, { group: 'check' });
+  assert.equal(denied.ok, false);
+  assert.match((await denied.json()).error, /searching the inbox \(403\).*insufficient permission/);
+  const diagnostics = await (await post('gmail', 'check-gmail-reads')).json();
+  assert.deepEqual(diagnostics.checks.map(({ label, status }) => [label, status]), [
+    ['List Inbox', 'OK'], ['Search for messages needing attention', 'Blocked'], ['Search for old promotions', 'OK'],
+    ['Read Gmail labels', 'OK'], ['Read message headers', 'Blocked']
+  ]);
+  assert.match(diagnostics.checks.at(-1).detail, /reading message headers \(403\).*account policy/);
+  assert.doesNotMatch(JSON.stringify(diagnostics), /private|test-access|ab1|sender/i);
+  const deniedHeaders = await post('gmail', 'cleanup-scan', undefined, undefined, { group: 'trash' });
+  assert.equal(deniedHeaders.ok, false);
+  assert.match((await deniedHeaders.json()).error, /reading message headers \(403\)/);
+  assert(!(await post('microsoft', 'check-gmail-reads')).ok);
+  assert(!(await post('gmail', 'check-gmail-reads', undefined, 'wrong')).ok);
+  assert(calls.every(call => call.method === 'GET'));
+});
+
+test('Gmail access checks explain disabled APIs and treat a 403 quota response as rate limiting', async t => {
+  const { begin, flags, post } = await setup(t);
+  flags.scope = filing;
+  assert.match(await (await begin('gmail', 'connect-filing')).done(), /connected$/);
+  flags.gmailReadFailure = url => url.pathname.endsWith('/labels')
+    ? { details: [{ reason: 'SERVICE_DISABLED' }] }
+    : url.searchParams.get('q') ? { errors: [{ reason: 'userRateLimitExceeded' }] } : undefined;
+  const result = await (await post('gmail', 'check-gmail-reads')).json();
+  assert.match(result.checks[1].detail, /limited requests/);
+  assert.match(result.checks[3].detail, /Gmail API is disabled/);
+  assert.equal(result.checks[4].status, 'OK');
 });
 
 test('signed Twilio messages drive verified Gmail filing and provider-backed follow-ups', async t => {

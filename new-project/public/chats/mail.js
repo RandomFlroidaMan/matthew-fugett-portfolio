@@ -27,7 +27,7 @@ export function setupMail(getKey, task) {
     const value = await res.json();
     if (!res.ok) {
       const message = value.error || 'Check the connection and try again.';
-      if (name === 'gmail' && !action.startsWith('cleanup-') && action !== 'status') {
+      if (name === 'gmail' && !action.startsWith('cleanup-') && action !== 'status' && action !== 'check-gmail-reads') {
         $('fileResult').textContent = message;
         $('fileResult').scrollIntoView({ block: 'nearest' });
       }
@@ -52,6 +52,9 @@ export function setupMail(getKey, task) {
         $('inboxSort').hidden = !filing || !available;
         $('allMail').hidden = $('gmailSearch').hidden = !available;
         $('gmailBrowse').hidden = !available;
+        $('checkGmailReads').hidden = !linked;
+        $('gmailReadResults').hidden = true;
+        $('gmailReadResults').replaceChildren();
         const connect = $('gmailConnectAction');
         connect.hidden = !configured || (available && filing);
         connect.textContent = error ? 'Reconnect Gmail' : linked ? 'Enable inbox sorting' : 'Connect Gmail for sorting';
@@ -73,8 +76,8 @@ export function setupMail(getKey, task) {
       box.querySelector('.inbox').hidden = !available;
       box.querySelector('.unlink').hidden = !saved;
       if (!available) box.querySelector('.letters').replaceChildren();
-      label.textContent = error || (trash ? 'Connected. Sorting and Trash are available.' :
-        filing ? 'Connected. Sorting is available.' : linked ? 'Connected · Read only' :
+      label.textContent = error || (trash ? 'Connected. Filing and Trash permissions are saved.' :
+        filing ? 'Connected. Filing permissions are saved.' : linked ? 'Connected · Read only' :
         !configured ? 'Add the Vercel settings below to enable sign-in.' :
         saved ? 'App settings changed. Please reconnect.' : 'Ready to sign in.');
     } catch (error) {
@@ -93,6 +96,24 @@ export function setupMail(getKey, task) {
   $('enableTrash').onclick = task(async () => {
     const { url } = await request('gmail', 'connect-trash');
     location.assign(url);
+  });
+  $('checkGmailReads').onclick = task(async () => {
+    const results = $('gmailReadResults');
+    const row = detail => {
+      const li = document.createElement('li');
+      li.textContent = detail;
+      return li;
+    };
+    results.hidden = false;
+    results.replaceChildren(row('Checking Gmail read access…'));
+    try {
+      const { checks } = await request('gmail', 'check-gmail-reads');
+      results.replaceChildren(...checks.map(({ label, status, detail }) =>
+        row(label + ' · ' + status + (detail ? '. ' + detail : ''))));
+    } catch (error) {
+      results.replaceChildren(row(error.message));
+    }
+    results.append(row('This check makes no changes to Gmail.'));
   });
   $('gmailConnectAction').onclick = task(async () => {
     const { url } = await request('gmail', $('gmailConnectAction').dataset.action);

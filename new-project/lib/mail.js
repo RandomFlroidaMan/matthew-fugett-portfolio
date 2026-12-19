@@ -87,12 +87,48 @@ async function exchange(provider, params) {
   return tokens;
 }
 
+async function gmailReadError(url, response) {
+  const { pathname, searchParams } = new URL(url);
+  const action = pathname.endsWith('/messages') ? searchParams.has('q') ? 'searching the inbox' : 'listing messages' :
+    /\/labels(?:\/|$)/.test(pathname) ? 'reading Gmail labels' :
+      searchParams.get('format') === 'metadata' ? 'reading message headers' : 'opening a message';
+  const body = await response.json().catch(() => ({}));
+  const error = body?.error;
+  // Use known Google error categories. The provider text can contain project
+  // information or request details and must never be echoed to the browser.
+  const reasons = [
+    ...(Array.isArray(error?.details) ? error.details : []),
+    ...(Array.isArray(error?.errors) ? error.errors : [])
+  ].map(entry => typeof entry?.reason === 'string' ? entry.reason.toUpperCase().replace(/_/g, '') : '');
+  const has = (...known) => known.some(reason => reasons.includes(reason));
+  const status = response.status;
+  const prefix = 'Gmail denied access while ' + action + ' (' + status + '). ';
+  let guidance;
+  if (status === 429 || has('RATELIMITEXCEEDED', 'USERRATELIMITEXCEEDED', 'QUOTAEXCEEDED', 'DAILYLIMITEXCEEDED')) {
+    return new MailError('Gmail limited requests while ' + action + ' (' + status + '). Wait a minute before checking again.');
+  }
+  if (status === 401) guidance = 'The token was rejected. Reconnect Gmail from the dashboard.';
+  else if (has('SERVICEDISABLED', 'ACCESSNOTCONFIGURED', 'APINOTACTIVATED')) {
+    guidance = 'The Gmail API is disabled or unavailable for the Google Cloud project used by AEGIS.';
+  } else if (has('DOMAINPOLICY', 'ADMINPOLICYENFORCED', 'ORGRESTRICTIONVIOLATION')) {
+    guidance = 'Google reported an account policy restriction. A Workspace administrator can check whether AEGIS is allowed.';
+  } else if (has('ACCESSTOKENSCOPEINSUFFICIENT','INSUFFICIENTPERMISSIONS','INSUFFICIENTAUTHENTICATIONSCOPES') ||
+      (typeof error?.message === 'string' && /metadata scope.*(?:support|allow).*(?:['"]q['"]|search)|insufficient authentication scopes/i.test(error.message))) {
+    guidance = 'Google reported insufficient permission for this operation. Reconnect with the requested Gmail permissions.';
+  } else if (status === 400) return new MailError('Gmail rejected the request while ' + action + ' (400).');
+  else if (status === 404) return new MailError('Gmail could not find the resource while ' + action + ' (404).');
+  else if (status === 403) guidance = 'Google did not provide a recognized reason. Run Check Gmail access to see which reads work.';
+  else return new MailError('Gmail could not finish ' + action + ' (' + status + '). Try again later.');
+  return new MailError(prefix + guidance);
+}
+
 async function read(url, access) {
   const response = await fetch(url, {
     ...options(), method: 'GET', headers: { Authorization: 'Bearer ' + access,
       ...(url.startsWith(graph) && { Prefer: 'outlook.body-content-type="text"' }) }
   });
   if (!response.ok) {
+    if (url.startsWith(gmail + '/')) throw await gmailReadError(url, response);
     throw new MailError(response.status === 403 ? 'Read access denied. Check API permissions or ask your administrator.' :
       response.status === 429 ? 'Gmail or Microsoft is limiting requests. Wait a minute and try again.' :
       response.status === 400 ? 'Check the search or start again from the first page.' :
@@ -283,11 +319,35 @@ const triageMetadata = new URLSearchParams({
 });
 for (const header of triageHeaders) triageMetadata.append('metadataHeaders', header);
 
+const readTriageMetadata = (access, id) =>
+  read(gmail + '/messages/' + encodeURIComponent(id) + '?' + triageMetadata, access);
+
+// Probe the exact read paths used by the preview, without changing any
+// messages, reading bodies, or returning a message ID, sender or subject.
+async function gmailReadChecks(access, filing) {
+  async function check(label, run) {
+    try { return { label, status: 'OK', value: await run() }; }
+    catch (error) {
+      return { label, status: 'Blocked', detail: error instanceof MailError ? error.message : 'The request did not finish.' };
+    }
+  }
+  const results = await Promise.all([
+    check('List Inbox', () => messageIds(access, 'INBOX', '', undefined, 1)),
+    check('Search for messages needing attention', () => messageIds(access, 'INBOX', triageQueries.check, undefined, 1)),
+    check('Search for old promotions', () => messageIds(access, 'INBOX', triageQueries.trash, undefined, 1)),
+    ...(filing ? [check('Read Gmail labels', () => labelMap(access))] : [])
+  ]);
+  const sample = results.slice(0, 3).flatMap(result => result.value?.ids || [])[0];
+  results.push(sample
+    ? await check('Read message headers', () => readTriageMetadata(access, sample))
+    : { label: 'Read message headers', status: 'Not tested', detail: 'No message was available from the checks above.' });
+  return results.map(({ label, status, detail }) => ({ label, status, detail }));
+}
+
 async function triageCandidates(access, ids, group) {
   const candidates = [];
   for (let i = 0; i < ids.length; i += 5) {
-    const messages = await Promise.all(ids.slice(i, i + 5).map(id =>
-      read(gmail + '/messages/' + encodeURIComponent(id) + '?' + triageMetadata, access)));
+    const messages = await Promise.all(ids.slice(i, i + 5).map(id => readTriageMetadata(access, id)));
     for (const msg of messages) {
       if (ids.slice(i, i + 5).includes(msg.id) && triageGroup(msg) === group) {
         const { id, subject, from } = gmailRow(msg);
@@ -509,6 +569,11 @@ async function manage(config, provider, body, res) {
       }
     }
     return { configured, linked, filing, trash, error, saved: !!data?.refresh, redirect: provider.redirect };
+  }
+  if (body.action === 'check-gmail-reads' && provider.name === 'gmail') {
+    if (!linked) throw new MailError('Connect Gmail before checking read access.');
+    const access = await refreshAccess(store, provider, data, revision);
+    return { checks: await gmailReadChecks(access, filing) };
   }
   if (body.action === 'disconnect') {
     // Leave a revision marker to invalidate outstanding callbacks and refreshes.

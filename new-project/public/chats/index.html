@@ -189,9 +189,11 @@
             <button id="enableFiling" hidden>Enable filing</button>
             <button id="enableTrash" aria-describedby="trashNotice" hidden>Enable Gmail Trash</button>
             <button class="connect" hidden>Connect read-only</button>
+            <button id="checkGmailReads" hidden>Check Gmail access</button>
             <button class="unlink" hidden>Disconnect</button>
           </div>
           <small id="trashNotice" hidden>One-message Trash actions are also available from Gmail inbox texts when enabled.</small>
+          <ul id="gmailReadResults" aria-live="polite" hidden></ul>
         </details>
         <p role="status" id="fileResult"></p>
         <details>
