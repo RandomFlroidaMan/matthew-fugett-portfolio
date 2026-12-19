@@ -16,19 +16,23 @@ const options = () => ({ cache: 'no-store', redirect: 'error', signal: AbortSign
 class MailError extends Error {}
 
 function settings(name, config) {
-  const google = name === 'gmail';
+  const calendar = name.startsWith('calendar-');
+  const google = name === 'gmail' || name === 'calendar-google';
   const prefix = google ? 'GOOGLE' : 'MICROSOFT';
   const tenant = process.env.MICROSOFT_TENANT_ID?.trim() || 'common';
   if (!google && !/^[a-z0-9.-]+$/i.test(tenant)) throw new MailError('Check MICROSOFT_TENANT_ID in Vercel.');
   const ms = 'https://login.microsoftonline.com/' + tenant + '/oauth2/v2.0/';
   return {
-    google, name, key: 'mail_' + name, cookie: '__Host-aegis-' + name,
+    google, calendar, name, key: (calendar ? 'office_' : 'mail_') + name, cookie: '__Host-aegis-' + name,
     id: process.env[prefix + '_CLIENT_ID']?.trim(),
     secret: process.env[prefix + '_CLIENT_SECRET']?.trim(),
     redirect: config.origin + '/api/' + name,
     auth: google ? 'https://accounts.google.com/o/oauth2/v2/auth' : ms + 'authorize',
     token: google ? 'https://oauth2.googleapis.com/token' : ms + 'token',
-    scope: google ? googleScope : graph + 'Mail.Read offline_access'
+    scope: calendar
+      ? google ? 'https://www.googleapis.com/auth/calendar.events.owned https://www.googleapis.com/auth/contacts.readonly'
+        : graph + 'Calendars.ReadWrite ' + graph + 'Contacts.Read offline_access'
+      : google ? googleScope : graph + 'Mail.Read offline_access'
   };
 }
 
@@ -71,7 +75,7 @@ async function exchange(provider, params) {
   // OAuth may omit scope when identical to the request. Reject expanded grants.
   const scopes = (tokens.scope ?? provider.scope).trim().split(/\s+/)
     .map(s => provider.google ? s : s.replace(/^https:\/\/graph\.microsoft\.com\//i, ''));
-  const expected = provider.google ? provider.scope.split(' ') : ['Mail.Read'];
+  const expected = provider.scope.split(' ').map(s => s.replace(graph, '')).filter(s => s !== 'offline_access');
   if (!expected.every(s => scopes.includes(s)) ||
       scopes.some(s => !expected.includes(s) && (provider.google || s !== 'offline_access'))) {
     throw new MailError('Unexpected permissions. Reconnect with only the requested permissions.');
@@ -119,7 +123,10 @@ async function callback(config, provider, req, res) {
   });
   if (!tokens.refresh_token) return 'consent';
   // Prove mailbox access before replacing any working connection. Discard the result.
-  await read(provider.google ? gmail + '/messages?labelIds=INBOX&maxResults=1&fields=messages(id)' :
+  await read(provider.calendar ? provider.google
+    ? 'https://www.googleapis.com/calendar/v3/calendars/primary/events?maxResults=1&fields=items(id)'
+    : graph + 'v1.0/me/calendar/events?$select=id&$top=1'
+    : provider.google ? gmail + '/messages?labelIds=INBOX&maxResults=1&fields=messages(id)' :
     inbox + '?$select=id&$top=1', tokens.access_token);
   await store.put(provider.key, { refresh: tokens.refresh_token, client: provider.id, filing, link: nonce() }, prev.revision);
   return 'connected';
@@ -353,6 +360,55 @@ async function openMessage(provider, access, id, folder) {
     text || 'No plain text available. Open the original in your mail app.' };
 }
 
+async function refreshAccess(store, provider, data, revision) {
+  if (data.filing) provider.scope = filingScope;
+  const tokens = await exchange(provider, { grant_type: 'refresh_token', refresh_token: data.refresh });
+  if (tokens.refresh_token && tokens.refresh_token !== data.refresh) {
+    await store.put(provider.key, { ...data, ...(data.filing && { link: connection(data) }), refresh: tokens.refresh_token }, revision);
+  }
+  return tokens.access_token;
+}
+
+export async function officeConnection(config, store, name) {
+  if (!['gmail', 'microsoft', 'calendar-google', 'calendar-microsoft'].includes(name)) throw new MailError('Choose an account.');
+  const provider = settings(name, config);
+  const { data, revision } = await store.get(provider.key);
+  if (!data?.refresh || !provider.id || !provider.secret || data.client !== provider.id) {
+    throw new MailError('Connect ' + (provider.calendar ? (provider.google ? 'Google Calendar' : 'Outlook Calendar') :
+      provider.google ? 'Gmail' : 'Microsoft 365') + ' in the AEGIS dashboard first.');
+  }
+  return { provider, link: connection(data), access: await refreshAccess(store, provider, data, revision) };
+}
+
+export async function smsInbox(config, store, name, { query = '', unread = false }) {
+  const { provider, access, link } = await officeConnection(config, store, name);
+  if (!provider.google) {
+    const params = new URLSearchParams({
+      $select: 'id,from,subject,isRead,receivedDateTime', $top: '5', $orderby: 'receivedDateTime desc'
+    });
+    const escaped = query.replaceAll("'", "''");
+    const filters = [unread && 'isRead eq false',
+      query && `(contains(subject,'${escaped}') or from/emailAddress/address eq '${escaped}')`].filter(Boolean);
+    // Graph requires order-by properties to precede other filters.
+    if (filters.length) params.set('$filter', "receivedDateTime ge 1970-01-01T00:00:00Z and " + filters.join(' and '));
+    const { value } = await read(inbox + '?' + params, access);
+    return { link, messages: value.map(msg => ({
+      id: msg.id, from: msg.from?.emailAddress?.address, subject: msg.subject, unread: !msg.isRead
+    })) };
+  }
+  const search = [unread && 'is:unread', query && '"' + query.replace(/["\\]/g, ' ') + '"'].filter(Boolean).join(' ');
+  const { ids } = await messageIds(access, 'INBOX', search, undefined, 5);
+  const messages = await Promise.all(ids.map(async id => gmailRow(await read(gmail + '/messages/' + encodeURIComponent(id) +
+    '?format=metadata&metadataHeaders=Subject&metadataHeaders=From&fields=id,labelIds,payload(headers)', access))));
+  return { link, messages };
+}
+
+export async function smsMessage(config, store, name, expectedLink, id) {
+  const { provider, access, link } = await officeConnection(config, store, name);
+  if (expectedLink !== link) throw new MailError('The mailbox connection changed. List your inbox again.');
+  return openMessage(provider, access, id, 'inbox');
+}
+
 async function manage(config, provider, body, res) {
   const configured = Boolean(provider.id && provider.secret);
   const store = await storage(config);
@@ -367,6 +423,7 @@ async function manage(config, provider, body, res) {
   }
   if (!configured) throw new MailError('Complete provider setup in Vercel first.');
   if (body.action === 'connect') return start(config, provider, revision, res);
+  if (provider.calendar) throw new MailError('Choose an available calendar connection action.');
   if (body.action === 'connect-filing' && provider.google) {
     return start(config, { ...provider, scope: filingScope }, revision, res);
   }
@@ -386,18 +443,14 @@ async function manage(config, provider, body, res) {
   if (!listing && (typeof body.id !== 'string' || !/^[A-Za-z0-9_+=-]{1,1024}$/.test(body.id))) {
     throw new MailError('Invalid message.');
   }
-  if (filing) provider.scope = filingScope;
-  const tokens = await exchange(provider, { grant_type: 'refresh_token', refresh_token: data.refresh });
-  if (tokens.refresh_token && tokens.refresh_token !== data.refresh) {
-    await store.put(provider.key, { ...data, ...(filing && { link: connection(data) }), refresh: tokens.refresh_token }, revision);
-  }
-  if (cleaning) return cleanup(config, connection(data), tokens.access_token, body);
+  const access = await refreshAccess(store, provider, data, revision);
+  if (cleaning) return cleanup(config, connection(data), access, body);
   if (body.action === 'file') {
-    return fileMessage(tokens.access_token, body.id, folder, body.destination, body.mode);
+    return fileMessage(access, body.id, folder, body.destination, body.mode);
   }
-  if (listing) return provider.google ? gmailPage(tokens.access_token, folder, body) :
-    { messages: await microsoftInbox(tokens.access_token) };
-  return openMessage(provider, tokens.access_token, body.id, folder);
+  if (listing) return provider.google ? gmailPage(access, folder, body) :
+    { messages: await microsoftInbox(access) };
+  return openMessage(provider, access, body.id, folder);
 }
 
 export function mailHandler(name) {

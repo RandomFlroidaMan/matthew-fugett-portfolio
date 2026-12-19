@@ -5,6 +5,10 @@ import { createHash, randomBytes } from 'node:crypto';
 import { scanInbox } from '../public/chats/cleanup.js';
 import gmail from '../api/gmail.js';
 import microsoft from '../api/microsoft.js';
+import calendarGoogle from '../api/calendar-google.js';
+import calendarMicrosoft from '../api/calendar-microsoft.js';
+import { privateSettings, storage } from '../lib/private.js';
+import { officeIntent, officeReply, officeSettings, officeTime } from '../lib/office.js';
 
 const origin = 'https://mail.example.org';
 const google = 'https://www.googleapis.com/auth/gmail.readonly';
@@ -21,7 +25,8 @@ async function setup(t) {
   Object.assign(process.env, env);
   const server = createServer((req, res) => {
     req.headers.host = 'mail.example.org';
-    return (req.url.startsWith('/api/gmail') ? gmail : microsoft)(req, res);
+    const handlers = { gmail, microsoft, 'calendar-google': calendarGoogle, 'calendar-microsoft': calendarMicrosoft };
+    return handlers[req.url.split('?')[0].split('/').at(-1)](req, res);
   });
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   t.after(() => server.close());
@@ -54,7 +59,20 @@ async function setup(t) {
     calls.push({ url, method: opts.method, body: opts.body && JSON.parse(opts.body) });
     assert.equal(opts.headers.Authorization, 'Bearer test-access');
     if (flags.denied) return Response.json({ error: 'private detail' }, { status: 403 });
+    if (url.hostname === 'www.googleapis.com' && url.pathname.endsWith('/events')) {
+      return Response.json(opts.method === 'GET' ? { items: [
+        { summary: 'Dentist', start: { dateTime: '2026-12-21T15:00:00Z' } }
+      ] } : { id: 'event-added' }, { status: flags.calendarError && opts.method === 'POST' ? 500 : 200 });
+    }
+    if (url.hostname === 'people.googleapis.com') {
+      return Response.json({ results: flags.contacts || [
+        { person: { names: [{ displayName: 'Jordan Lee' }], emailAddresses: [{ value: 'jordan@example.org' }] } }
+      ] });
+    }
     if (url.hostname === 'graph.microsoft.com') {
+      if (url.pathname.endsWith('/calendar/events')) {
+        return Response.json(opts.method === 'GET' ? { value: [] } : { id: 'outlook-added' });
+      }
       if (url.pathname.endsWith('/A1')) return Response.json({ body: { contentType: 'text', content: 'Work note' } });
       return Response.json({ value: [{ id: 'A1', from: { emailAddress: { address: 'work@example.org' } },
         isRead: false, subject: 'Order', receivedDateTime: '2026-10-01T12:00Z' }] });
@@ -162,6 +180,98 @@ test('overbroad permissions, expired grants and mailbox errors do not persist or
   delete process.env.GOOGLE_CLIENT_SECRET;
   assert.equal((await (await post('gmail', 'status')).json()).configured, false);
   assert.equal((await post('gmail', 'connect')).ok, false);
+});
+
+test('calendar OAuth has separate grants and verified event creation uses the named contact', async t => {
+  const { flags, begin, post, calls } = await setup(t);
+  const config = privateSettings(env);
+  const store = await storage(config);
+  flags.scope = 'https://www.googleapis.com/auth/calendar.events.owned https://www.googleapis.com/auth/contacts.readonly';
+  const connect = await begin('calendar-google');
+  assert.equal(connect.params.get('scope'), flags.scope);
+  assert.match(await connect.done(), /calendar-google-connected$/);
+  assert.equal((await (await post('gmail', 'status')).json()).linked, false);
+  assert.equal((await (await post('calendar-google', 'status')).json()).linked, true);
+  const plan = { action: 'create', start: '2026-12-21T15:00', end: '', title: 'Supply review', people: ['Jordan Lee'] };
+  const now = Date.parse('2026-12-19T15:00:00Z');
+  const digest = 'a'.repeat(64);
+  const ask = (text, data = plan) => officeReply(text, config, store, 1, async () => true,
+    digest, async () => data, async () => 'Summary', now);
+  assert.match(await ask('Schedule a supply review with Jordan Lee Dec 21 at 3 pm'), /Invited jordan@example.org/);
+  const committed = calls.at(-1);
+  assert.equal(committed.url.searchParams.get('sendUpdates'), 'all');
+  assert.deepEqual(committed.body, {
+    id: 'aegis' + digest, summary: 'Supply review',
+    start: { dateTime: '2026-12-21T20:00:00.000Z', timeZone: 'America/New_York' },
+    end: { dateTime: '2026-12-21T20:30:00.000Z', timeZone: 'America/New_York' },
+    attendees: [{ email: 'jordan@example.org' }]
+  });
+  assert.match(await ask('How would I schedule a supply review with Jordan Lee?'), /To create an event/);
+  assert.match(await ask('Schedule a supply review with Alex Dec 21 at 3 pm'), /full name or email/);
+  flags.contacts = [{ person: { names: [{ displayName: 'Jordan Lee' }],
+    emailAddresses: [{ value: 'jordan@example.org' }, { value: 'other@example.org' }] } }];
+  assert.match(await ask('Schedule a supply review with Jordan Lee Dec 21 at 3 pm'), /unique email address/);
+  assert.equal(calls.filter(c => c.method === 'POST').length, 1);
+  assert.match(await ask('What is on my calendar Dec 21?', { action: 'agenda', start: '2026-12-21T00:00',
+    end: '2026-12-22T00:00' }), /10:00 AM.*Dentist/);
+  flags.calendarError = true;
+  assert.match(await ask('Schedule a supply review with jordan@example.org Dec 21 at 3 pm',
+    { ...plan, people: ['jordan@example.org'] }), /could not verify/);
+  assert.throws(() => officeTime('2026-03-08T02:30', 'America/New_York'), /invalid/);
+  assert.throws(() => officeTime('2026-11-01T01:30', 'America/New_York'), /occurs twice/);
+});
+
+test('office inbox only searches enabled accounts and summarizes the referenced email for the same owner', async t => {
+  const { begin, calls } = await setup(t);
+  const config = privateSettings(env);
+  const store = await storage(config);
+  assert.match(await (await begin('gmail')).done(), /gmail-connected$/);
+  const now = Date.parse('2026-12-19T15:00:00Z');
+  const parse = async () => ({ action: 'inbox', account: 'gmail', unread: true, query: 'Hello' });
+  const summarize = async (row, body) => {
+    assert.equal(row.subject, 'Hello');
+    assert.equal(body, 'Personal note');
+    return 'A personal note.';
+  };
+  const ask = (text, enrollment = 42, at = now) => officeReply(text, config, store, enrollment, async () => true,
+    'c'.repeat(64), parse, summarize, at);
+  assert.match(await ask('Any unread email in my inbox about Hello?'), /Enable Gmail/);
+  await officeSettings({ action: 'office-settings', mail: ['gmail'], calendar: 'calendar-google',
+    zone: 'America/New_York', minutes: 45 }, store);
+  assert.match(await ask('Any unread email in my inbox about Hello?'), /1\. Unread · Hello/);
+  assert(calls.some(c => c.url.searchParams.get('q') === 'is:unread "Hello" -in:drafts'));
+  assert.match(await ask('Summarize the first one'), /A personal note/);
+  assert.match(await ask('#read 1', 99), /List the inbox first/);
+  assert.match(await ask('#read 1', 42, now + 16 * 60000), /List the inbox first/);
+  assert.match(await ask('#calendar settings duration 50'), /50 minutes/);
+  assert(calls.every(c => c.method === 'GET'));
+  assert.equal(officeIntent('Wake me at 6 AM'), false);
+  assert.equal(officeIntent('#outfit clothes for my meeting'), false);
+  assert.equal(officeIntent('What’s on my calendar tomorrow?'), true);
+});
+
+test('Outlook meeting uses delegated calendar access and sends only the requested invite', async t => {
+  const { begin, flags, calls } = await setup(t);
+  flags.scope = 'Calendars.ReadWrite Contacts.Read';
+  const start = await begin('calendar-microsoft');
+  assert.match(start.params.get('scope'), /Calendars.ReadWrite.*Contacts.Read.*offline_access/);
+  assert.match(await start.done(), /calendar-microsoft-connected$/);
+  const config = privateSettings(env);
+  const store = await storage(config);
+  const request = 'Schedule a meeting on my work calendar December 21 at 3 pm and invite jordan@example.org';
+  const result = await officeReply(request, config, store, 1, async () => true, 'b'.repeat(64), async () => ({
+    action: 'create', account: 'calendar-microsoft', title: 'Meeting', start: '2026-12-21T15:00',
+    end: '2026-12-21T16:00', people: ['jordan@example.org']
+  }), assert.fail, Date.parse('2026-12-19T15:00:00Z'));
+  assert.match(result, /Outlook Calendar.*60 min.*Invited jordan@example.org/);
+  const resultWrite = calls.at(-1);
+  assert.equal(resultWrite.url.pathname, '/v1.0/me/calendar/events');
+  assert.deepEqual(resultWrite.body, {
+    subject: 'Meeting', transactionId: 'b'.repeat(64),
+    start: { dateTime: '2026-12-21T20:00:00.000', timeZone: 'UTC' },
+    end: { dateTime: '2026-12-21T21:00:00.000', timeZone: 'UTC' },
+    attendees: [{ type: 'required', emailAddress: { address: 'jordan@example.org' } }]
+  });
 });
 
 test('disconnect clears one mailbox, invalidates an outstanding sign-in and leaves the other usable', async t => {

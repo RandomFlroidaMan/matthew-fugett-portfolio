@@ -3,6 +3,7 @@ import { change, matches, checkSettings, storage } from '../lib/private.js';
 import { continueChat } from '../lib/assistant.js';
 import { commute } from '../lib/commute.js';
 import { projects } from '../lib/projects.js';
+import { officeSettings } from '../lib/office.js';
 import { followUp, callIndex, prepareHistory, readCall } from '../lib/history.js';
 import { texting } from '../lib/texting.js';
 import { arm, callNow, mornings, SchedulingError } from '../lib/wake.js';
@@ -64,6 +65,9 @@ export async function manage(body, config, store, queue, now = Date.now()) {
     case 'memory-save':
     case 'memory-settings':
       return projects(body, config, store);
+    case 'office-read':
+    case 'office-settings':
+      return officeSettings(body, store);
     case 'list': {
       const items = await callIndex(store, config);
       return { calls: items.map(item => item.id), tags: Object.fromEntries(items.map(item => [item.id, item.tag])) };

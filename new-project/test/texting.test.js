@@ -235,3 +235,16 @@ test('enrolled SMS memory settings, tags and follow-ups work through Twilio Sync
   assert.match(await send('ALARM'),/Morning calls are off/);
   assert.match(await send('FORGET'),/Cleared recent texts for #outfit/);
 });
+
+test('office commands reach the enrolled owner even with project memory on', async t => {
+  providers(t);
+  const store = await storage(cfg);
+  await store.put('texts', { enabled: true, service: mg, owner: cfg.owner, at: 42 });
+  await projects({ action: 'memory-settings', enabled: false, textOnly: true, active: 'outfit', photos: false }, cfg, store);
+  const fields = { ...incoming, Body: '#calendar settings duration 45' };
+  assert.equal(await replyToText({ ...fields, From: '+12025550103' }, cfg, store, assert.fail), undefined);
+  assert.equal((await store.get('office_settings')).data, null);
+  assert.match(await replyToText(fields, cfg, store, assert.fail), /45 minutes/);
+  assert.equal((await store.get('office_settings')).data.minutes, 45);
+  assert.equal((await store.get('text_context')).data, null);
+});

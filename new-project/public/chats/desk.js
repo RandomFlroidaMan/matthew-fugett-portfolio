@@ -1,5 +1,6 @@
 import { setupProjects } from './projects.js';
 import { setupMail } from './mail.js';
+import { setupOffice } from './office.js';
 const $ = id => document.getElementById(id);
 const date = ms => new Date(ms).toLocaleString('en-US', {
   timeZone: 'America/New_York', weekday: 'short', month: 'short', day: 'numeric',
@@ -151,6 +152,7 @@ async function history() {
 }
 setupProjects(api, task, history, () => transcript);
 const mail = setupMail(() => key, task);
+setupOffice(() => key, api, task);
 $('login').onsubmit = task(async () => {
   key = $('secret').value.trim();
   await refresh();

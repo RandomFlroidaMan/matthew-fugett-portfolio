@@ -2,7 +2,8 @@ import { inOrder } from './text-memory.js';
 import { createHmac } from 'node:crypto';
 import { projectReply } from './projects.js';
 import { fetchPhoto } from './photo.js';
-import { assistant, answerProject } from './assistant.js';
+import { assistant, answerProject, interpretOffice, summarizeOfficeMail } from './assistant.js';
+import { officeIntent, officeReply } from './office.js';
 import { change } from './private.js';
 
 const confirmation = 'You are subscribed to AEGIS messages. Message frequency varies. Message and data rates may apply. Reply HELP for help or STOP to unsubscribe.';
@@ -117,7 +118,12 @@ export async function replyToText(fields, config, store, generate, defer) {
     try {
       const text = (fields.Body || '').trim().slice(0, 1600);
       if (media > 1) answer = 'Send one photo at a time.';
-      else if (media || !/^CONFIRM(?:\s+[0-9a-f]{6})?$/i.test(text)) {
+      else if (!media && officeIntent(text)) {
+        if (await enrolled()) {
+          answer = await officeReply(text, config, store, data.at, enrolled, digest, interpretOffice, summarizeOfficeMail);
+        }
+        if (answer === undefined) return;
+      } else if (media || !/^CONFIRM(?:\s+[0-9a-f]{6})?$/i.test(text)) {
         answer = await projectReply(text, config, store, data.at, enrolled, answerProject,
           media ? () => fetchPhoto(config, fields) : null);
       }

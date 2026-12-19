@@ -120,7 +120,7 @@
     </section>
     <section id="mail">
       <div class="row"><h2>Email</h2><button id="mailCheck">Check setup</button></div>
-      <small>Anyone with your AEGIS key can open both inboxes. Microsoft 365 stays read-only. Gmail filing is optional. Opening a message preserves its read status. Email stays out of calls, texts and AI chats.</small>
+      <small>Anyone with your AEGIS key can open both inboxes. Microsoft 365 mail stays read-only. Gmail filing is optional. Opening a message preserves its read status. Turn on inbox replies under Calendar &amp; contacts.</small>
       <p id="mailResult" role="status"></p>
       <div class="mailbox" id="microsoft">
         <h3>Microsoft 365</h3>
@@ -216,6 +216,55 @@
         <p>Open the AEGIS project in <a href="https://vercel.com/dashboard" target="_blank" rel="noreferrer">Vercel</a>. Go to Settings → Environment Variables and select Production. Use Secret for each client secret. Save both sets and redeploy the latest production build once. Return here, refresh, unlock and select Check setup.</p>
       </details>
       <small>These permissions allow reading all mail. AEGIS shows Gmail in pages of 25 and the latest 10 Microsoft inbox messages and stores an encrypted sign-in grant in Twilio Sync for future access. AEGIS does not save email content. Select only accounts you are allowed to connect. <a href="/privacy/">Privacy</a></small>
+    </section>
+    <section>
+      <details id="office">
+        <summary>Calendar, contacts &amp; inbox texts</summary>
+        <div id="officeSettings" hidden>
+          <p>Text AEGIS from your enrolled phone to look up mail, events and contacts, or to create a meeting. A clear invite request sends invitations from your connected calendar.</p>
+          <label class="choice"><input type="checkbox" id="textGmail"> Allow Gmail inbox replies and summaries by text</label>
+          <label class="choice"><input type="checkbox" id="textMicrosoft"> Allow Microsoft 365 inbox replies and summaries by text</label>
+          <small>Use only accounts you can share with AEGIS. Requested email summaries use OpenAI, and SMS replies go through Twilio to your enrolled phone.</small>
+          <label for="officeCalendar">Default calendar and address book</label>
+          <select id="officeCalendar">
+            <option value="calendar-google">Google Calendar and Contacts</option>
+            <option value="calendar-microsoft">Outlook Calendar and Contacts</option>
+          </select>
+          <label for="officeZone">Scheduling time zone</label>
+          <input id="officeZone" maxlength="85" placeholder="America/New_York" autocomplete="off">
+          <label for="officeDuration">Default meeting length in minutes</label>
+          <input id="officeDuration" type="number" min="5" max="240" step="1">
+          <div class="row"><button class="primary" id="officeSave">Save assistant settings</button></div>
+          <p id="officeResult" role="status"></p>
+          <div class="mailbox" id="calendar-google">
+            <h3>Google Calendar and Contacts</h3>
+            <p class="state" role="status"></p>
+            <div class="row"><button class="connect" hidden>Connect</button><button class="unlink" hidden>Disconnect</button></div>
+            <details>
+              <summary>Set up Google</summary>
+              <ol>
+                <li>In your existing Google Cloud project, enable Google Calendar API and People API.</li>
+                <li>In Google Auth Platform, add <b>calendar.events.owned</b> and <b>contacts.readonly</b> under Data Access.</li>
+                <li>Add this authorized redirect URI to the web client you use for Gmail. <code></code></li>
+                <li>Connect and approve access. Google may require an approved test user or verification.</li>
+              </ol>
+            </details>
+          </div>
+          <div class="mailbox" id="calendar-microsoft">
+            <h3>Outlook Calendar and Contacts</h3>
+            <p class="state" role="status"></p>
+            <div class="row"><button class="connect" hidden>Connect</button><button class="unlink" hidden>Disconnect</button></div>
+            <details>
+              <summary>Set up Microsoft</summary>
+              <ol>
+                <li>Get IT approval before linking a work calendar or contacts. In the existing Entra app, add delegated <b>Calendars.ReadWrite</b> and <b>Contacts.Read</b>.</li>
+                <li>Add this web redirect URI. <code></code></li>
+                <li>Connect and grant access. Your organization may require admin consent.</li>
+              </ol>
+            </details>
+          </div>
+        </div>
+      </details>
     </section>
     <section>
       <div class="row"><h2>Wake-up calls</h2><button id="refresh">Refresh</button></div>
