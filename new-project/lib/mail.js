@@ -2,9 +2,9 @@
 // fixed resource paths and explicit label operations. Never follow an email's URLs.
 import { createHash, randomBytes } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
-import { matches, privateSettings, seal, storage, unseal } from './private.js';
+import { change, matches, privateSettings, seal, storage, unseal } from './private.js';
 import { rawBody } from './voice.js';
-import { triageGroup, triageHeaders, triageQueries } from './mail-triage.js';
+import { senderAddress, shouldArchive, triageGroup, triageHeaders, triageQueries } from './mail-triage.js';
 
 const gmail = 'https://gmail.googleapis.com/gmail/v1/users/me';
 const inbox = 'https://graph.microsoft.com/v1.0/me/mailFolders/inbox/messages';
@@ -13,10 +13,11 @@ const googleScope = 'https://www.googleapis.com/auth/gmail.readonly';
 const filingScope = ['messages.readonly', 'messages.modify', 'labels.readonly', 'labels.create']
   .map(s => 'https://www.googleapis.com/auth/gmail.' + s).join(' ');
 const trashScope = filingScope + ' https://www.googleapis.com/auth/gmail.messages.delete';
-export const folders = new Map([['inbox', 'Inbox'], ['review', 'Should Delete'], ['check', 'Check First'], ['bills', 'Bills Management']]);
+export const folders = new Map([['inbox', 'Inbox'], ['review', 'Should Delete'], ['check', 'Check First'], ['bills', 'Bills Management'], ['personal', 'Personal'], ['work', 'Work'], ['flag', 'Looks personal']]);
 const nonce = () => randomBytes(32).toString('base64url');
 const options = () => ({ cache: 'no-store', redirect: 'error', signal: AbortSignal.timeout(9000) });
 class MailError extends Error {}
+class ReadLimit extends MailError {}
 
 function settings(name, config) {
   const calendar = name.startsWith('calendar-');
@@ -105,7 +106,7 @@ async function gmailReadError(url, response) {
   const prefix = 'Gmail denied access while ' + action + ' (' + status + '). ';
   let guidance;
   if (status === 429 || has('RATELIMITEXCEEDED', 'USERRATELIMITEXCEEDED', 'QUOTAEXCEEDED', 'DAILYLIMITEXCEEDED')) {
-    return new MailError('Gmail limited requests while ' + action + ' (' + status + '). Wait a minute before checking again.');
+    return new ReadLimit('Gmail limited requests while ' + action + ' (' + status + '). Wait a minute before checking again.');
   }
   if (status === 401) guidance = 'The token was rejected. Reconnect Gmail from the dashboard.';
   else if (has('SERVICEDISABLED', 'ACCESSNOTCONFIGURED', 'APINOTACTIVATED')) {
@@ -122,13 +123,24 @@ async function gmailReadError(url, response) {
   return new MailError(prefix + guidance);
 }
 
-async function read(url, access) {
+async function read(url, access, retries = 0) {
   const response = await fetch(url, {
     ...options(), method: 'GET', headers: { Authorization: 'Bearer ' + access,
       ...(url.startsWith(graph) && { Prefer: 'outlook.body-content-type="text"' }) }
   });
   if (!response.ok) {
-    if (url.startsWith(gmail + '/')) throw await gmailReadError(url, response);
+    if (url.startsWith(gmail + '/')) {
+      const failure = await gmailReadError(url, response);
+      // Only retry temporary throttling on GET. Never repeat a write or a permission denial.
+      if (failure instanceof ReadLimit && retries < 2) {
+        const retryAfter = Number(response.headers.get('Retry-After')) || 0;
+        if (retryAfter <= 4) {
+          await delay(Math.max(2 ** retries, retryAfter) * 1000 + Math.random() * 250);
+          return read(url, access, retries + 1);
+        }
+      }
+      throw failure;
+    }
     throw new MailError(response.status === 403 ? 'Read access denied. Check API permissions or ask your administrator.' :
       response.status === 429 ? 'Gmail or Microsoft is limiting requests. Wait a minute and try again.' :
       response.status === 400 ? 'Check the search or start again from the first page.' :
@@ -188,17 +200,32 @@ function gmailRow(msg) {
     unread: msg.labelIds?.includes('UNREAD') };
 }
 
-// Resolve only the named user labels. Never pass a caller-supplied label ID to Google.
-async function labelMap(access) {
-  const ids = new Map([['inbox', 'INBOX']]);
+const editableFolders = ['review','bills','personal','work','flag'];
+const folderAliases = { review: ['Recommended to Delete', 'Should Delete'], bills: ['Bills', 'Bills Management'] };
+
+async function gmailFolderSettings(store) {
+  return (await store.get('gmail_folder_settings')).data || { names: {}, workDomains: [] };
+}
+
+// Folder choices are names. Only Gmail-supplied IDs are used for writes.
+async function gmailFolderIndex(access, settings = { names: {} }) {
   const { labels } = await read(gmail + '/labels?fields=labels(id,name,type)', access);
-  for (const label of labels || []) {
-    if (label.type !== 'user' || !validMessageId(label.id) || typeof label.name !== 'string') continue;
-    for (const [folder, name] of folders) {
-      if (folder !== 'inbox' && label.name.toLowerCase() === name.toLowerCase()) ids.set(folder, label.id);
-    }
+  const existing = new Map((labels || []).filter(label => label.type === 'user' &&
+    validMessageId(label.id) && typeof label.name === 'string').map(label => [label.name.toLowerCase(), label]));
+  const ids = new Map([['inbox', 'INBOX']]);
+  const names = Object.fromEntries(folders);
+  for (const [folder, fallback] of folders) {
+    if (folder === 'inbox') continue;
+    const choices = settings.names[folder] ? [settings.names[folder]] : folderAliases[folder] || [fallback];
+    const found = choices.map(name => existing.get(name.toLowerCase())).find(Boolean);
+    if (found) ids.set(folder, found.id);
+    names[folder] = found?.name || choices[0];
   }
-  return ids;
+  return { ids, names };
+}
+
+async function labelMap(access, settings) {
+  return (await gmailFolderIndex(access, settings)).ids;
 }
 
 async function gmailWrite(path, access, body) {
@@ -214,7 +241,7 @@ async function gmailWrite(path, access, body) {
   }
   if (response.status === 429) {
     if (movingTrash) throw new MailError('Gmail is limiting Trash requests. Wait a minute and check Gmail.');
-    throw new MailError('Gmail is limiting filing requests. Wait a minute, then preview the remaining inbox again.');
+    throw new MailError('Gmail is limiting filing requests. Wait a minute, then sort the remaining inbox again.');
   }
   if (!response.ok) throw new MailError('Gmail did not confirm the change. Refresh the folder before trying again.');
   if (path === '/messages/batchModify') return; // Gmail returns an empty success response.
@@ -230,11 +257,13 @@ function checkSource(msg, source) {
   }
 }
 
-async function ensureLabel(access, ids, destination) {
+async function ensureLabel(access, ids, destination, names) {
   let target = ids.get(destination);
   if (!target) {
-    const name = folders.get(destination);
-    const created = await gmailWrite('/labels', access, { name, labelListVisibility: 'labelShow', messageListVisibility: 'show' });
+    const name = names?.[destination] || folders.get(destination);
+    const created = await gmailWrite('/labels', access, {
+      name, labelListVisibility: destination === 'flag' ? 'labelHide' : 'labelShow', messageListVisibility: 'show'
+    });
     if (created.name !== name || created.type !== 'user' || !validMessageId(created.id)) {
       throw new MailError('Could not verify the new label. Refresh and try again.');
     }
@@ -245,41 +274,44 @@ async function ensureLabel(access, ids, destination) {
 
 const labelState = (access, id) => read(gmail + '/messages/' + encodeURIComponent(id) + '?format=metadata&fields=id,labelIds', access);
 
-async function verifyFiling(access, ids, target, removed) {
+async function verifyFiling(access, ids, target, removed, retained) {
   for (const wait of [0, 250, 800]) {
     if (wait) await delay(wait);
-    const results = await Promise.all(ids.map(id => labelState(access, id)));
+    const results = [];
+    for (let i = 0; i < ids.length; i += 5) {
+      results.push(...await Promise.all(ids.slice(i, i + 5).map(id => labelState(access, id))));
+    }
     if (results.every((msg, index) => msg.id === ids[index] && msg.labelIds?.includes(target) &&
-        (!removed || !msg.labelIds.includes(removed)))) return;
+        (!removed || !msg.labelIds.includes(removed)) && (!retained || msg.labelIds.includes(retained)))) return;
   }
   throw new MailError('Gmail did not show the requested label change. Check the destination before retrying.');
 }
 
-async function fileMessage(access, id, folder, destination, mode, authorize = () => true) {
+async function fileMessage(access, id, folder, destination, mode, authorize = () => true, settings) {
   if (!folders.has(destination) || destination === folder || !['move', 'label'].includes(mode) ||
       (mode === 'label' && destination === 'inbox')) throw new MailError('Choose a valid filing action.');
-  const ids = await labelMap(access);
+  const { ids, names } = await gmailFolderIndex(access, settings);
   const source = folder === 'all' ? 'all' : ids.get(folder);
   const path = '/messages/' + encodeURIComponent(id);
   const msg = await labelState(access, id);
   if (msg.id !== id) throw new MailError('Could not identify the selected message in Gmail.');
   checkSource(msg, source);
   if (!await authorize()) throw new MailError('Gmail filing authorization changed. Please list the messages again.');
-  const target = await ensureLabel(access, ids, destination);
+  const target = await ensureLabel(access, ids, destination, names);
   const remove = mode === 'move' ? source === 'all' ? (target === 'INBOX' ? null : 'INBOX') : source : null;
   if (!msg.labelIds?.includes(target) || (remove && msg.labelIds?.includes(remove))) {
     if (!await authorize()) throw new MailError('Gmail filing authorization changed. Please list the messages again.');
     await gmailWrite(path + '/modify', access, { addLabelIds: [target], removeLabelIds: remove ? [remove] : [] });
   }
   await verifyFiling(access, [id], target, remove);
-  return { filed: true };
+  return { filed: true, destination: names[destination] };
 }
 
 const validMessageId = id => typeof id === 'string' && /^[A-Za-z0-9_+=-]{1,1024}$/.test(id);
 
-async function moveTrash(access, id, folder, restore = false, authorized = () => true) {
+async function moveTrash(access, id, folder, restore = false, authorized = () => true, settings) {
   if (!validMessageId(id)) throw new MailError('Invalid message.');
-  const source = restore ? 'TRASH' : folder === 'all' ? 'all' : folder === 'inbox' ? 'INBOX' : (await labelMap(access)).get(folder);
+  const source = restore ? 'TRASH' : folder === 'all' ? 'all' : folder === 'inbox' ? 'INBOX' : (await labelMap(access, settings)).get(folder);
   const path = '/messages/' + encodeURIComponent(id);
   const msg = await read(gmail + path + '?format=metadata&fields=id,labelIds', access);
   if (msg.id !== id) throw new MailError('Could not verify the selected message.');
@@ -322,7 +354,7 @@ for (const header of triageHeaders) triageMetadata.append('metadataHeaders', hea
 const readTriageMetadata = (access, id) =>
   read(gmail + '/messages/' + encodeURIComponent(id) + '?' + triageMetadata, access);
 
-// Probe the exact read paths used by the preview, without changing any
+// Probe the exact read paths used by the sort, without changing any
 // messages, reading bodies, or returning a message ID, sender or subject.
 async function gmailReadChecks(access, filing) {
   async function check(label, run) {
@@ -333,8 +365,8 @@ async function gmailReadChecks(access, filing) {
   }
   const results = await Promise.all([
     check('List Inbox', () => messageIds(access, 'INBOX', '', undefined, 1)),
-    check('Search for messages needing attention', () => messageIds(access, 'INBOX', triageQueries.check, undefined, 1)),
-    check('Search for old promotions', () => messageIds(access, 'INBOX', triageQueries.trash, undefined, 1)),
+    check('Search for bills', () => messageIds(access, 'INBOX', triageQueries.bills, undefined, 1)),
+    check('Search for old promotions', () => messageIds(access, 'INBOX', triageQueries.review, undefined, 1)),
     ...(filing ? [check('Read Gmail labels', () => labelMap(access))] : [])
   ]);
   const sample = results.slice(0, 3).flatMap(result => result.value?.ids || [])[0];
@@ -344,15 +376,24 @@ async function gmailReadChecks(access, filing) {
   return results.map(({ label, status, detail }) => ({ label, status, detail }));
 }
 
-async function triageCandidates(access, ids, group) {
+async function triageCandidates(access, ids, group, settings, reviewLabel) {
   const candidates = [];
   for (let i = 0; i < ids.length; i += 5) {
-    const messages = await Promise.all(ids.slice(i, i + 5).map(id => readTriageMetadata(access, id)));
+    const chunk = ids.slice(i, i + 5);
+    const messages = await Promise.all(chunk.map(id => readTriageMetadata(access, id)));
     for (const msg of messages) {
-      if (ids.slice(i, i + 5).includes(msg.id) && triageGroup(msg) === group) {
-        const { id, subject, from } = gmailRow(msg);
-        candidates.push({ id, subject: subject.slice(0, 180), from: from.slice(0, 160) });
-      }
+      if (!chunk.includes(msg.id)) continue;
+      const labels = msg.labelIds || [];
+      if (reviewLabel && (!labels.includes(reviewLabel) || labels.includes('INBOX'))) continue;
+      const candidate = reviewLabel
+        ? { ...msg, labelIds: [...labels.filter(label => label !== reviewLabel), 'INBOX'] }
+        : msg;
+      if (triageGroup(candidate, Date.now(), settings.workDomains) !== group) continue;
+      // Protect recommendations the owner starred or marked important after sorting.
+      if (reviewLabel && !shouldArchive(candidate, group)) continue;
+      const { id, subject, from } = gmailRow(msg);
+      candidates.push({ id, subject: subject.slice(0, 180), from: from.slice(0, 160),
+        archive: shouldArchive(msg, group), sender: senderAddress(msg) });
     }
   }
   return candidates;
@@ -360,45 +401,72 @@ async function triageCandidates(access, ids, group) {
 
 async function cleanup(config, store, link, access, body, canTrash) {
   const { action, group, ids, ticket, pageToken } = body;
-  const invalid = () => new MailError('This preview has expired or changed. Preview your inbox again.');
+  const invalid = () => new MailError('This sort has expired or changed. Start a new inbox sort.');
   if (!Object.hasOwn(triageQueries, group)) throw invalid();
-  const scope = 'gmail-triage-v2/' + link + '/' + group;
+  const settings = await gmailFolderSettings(store);
+  const settingsHash = createHash('sha256').update(JSON.stringify(settings)).digest('hex');
+  const scope = 'gmail-sort-v3/' + link + '/' + settingsHash + '/' + group;
   if (action === 'cleanup-scan') {
     if (pageToken !== undefined && (typeof pageToken !== 'string' || !pageToken || pageToken.length > 1024)) throw invalid();
-    const page = await messageIds(access, 'INBOX', triageQueries[group], pageToken, triagePageSize);
-    const matches = await triageCandidates(access, page.ids, group);
-    const proof = seal(config, scope, { ids: matches.map(row => row.id), expires: Date.now() + 60 * 60000 });
+    if (group === 'work' && !settings.workDomains.length) return { matches: [], next: null, link };
+    const query = group === 'work'
+      ? '-in:sent {' + settings.workDomains.map(domain => 'from:' + domain).join(' ') + '}'
+      : triageQueries[group];
+    const page = await messageIds(access, 'INBOX', query, pageToken, triagePageSize);
+    const matches = await triageCandidates(access, page.ids, group, settings);
+    const proof = seal(config, scope, { ids: matches.map(row => row.id), expires: Date.now() + 4 * 60 * 60000 });
     return { matches, ticket: proof.value, next: page.next, link };
   }
-  if (group === 'trash' && !canTrash) throw new MailError('Enable Gmail Trash before moving these messages.');
-  const max = group === 'trash' ? 5 : triagePageSize;
+  const deleting = action === 'cleanup-delete';
+  if (deleting && (!canTrash || group !== 'review')) throw new MailError('Enable Gmail Trash before deleting recommendations.');
+  const max = deleting ? 5 : triagePageSize;
   if (!Array.isArray(ids) || !ids.length || ids.length > max || new Set(ids).size !== ids.length ||
       !ids.every(validMessageId) || typeof ticket !== 'string') throw invalid();
   let batch;
-  try { batch = unseal(config, scope, { value: ticket }); } catch { throw invalid(); }
-  if (Date.now() >= batch.expires || !ids.every(id => batch.ids.includes(id))) throw invalid();
-  // Recheck the exact messages after review. New mail is never added to an
-  // approved set. A message can stop qualifying when the owner changes it.
-  const current = (await triageCandidates(access, ids, group)).map(row => row.id);
-  const skipped = ids.length - current.length;
-  if (!current.length) return { verified: 0, skipped, uncertain: 0 };
-  if (!await sameGmailConnection(store, link, group === 'trash' ? 'trash' : 'filing')) throw invalid();
-  if (group === 'check') {
-    const target = await ensureLabel(access, await labelMap(access), 'check');
-    await gmailWrite('/messages/batchModify', access, { ids: current, addLabelIds: [target] });
+  try { batch = unseal(config, scope + (deleting ? '/delete' : ''), { value: ticket }); } catch { throw invalid(); }
+  if (Date.now() >= batch.expires || !Array.isArray(batch.ids) || !ids.every(id => batch.ids.includes(id))) throw invalid();
+  if (deleting && !validMessageId(batch.label)) throw invalid();
+
+  const current = await triageCandidates(access, ids, group, settings, deleting ? batch.label : undefined);
+  const receipt = { verified: 0, skipped: ids.length - current.length, uncertain: 0, archived: 0 };
+  if (!current.length) return receipt;
+  if (!await sameGmailConnection(store, link, deleting ? 'trash' : 'filing')) throw invalid();
+  if (deleting) {
+    const outcomes = await Promise.allSettled(current.map(async ({ id }) => {
+      await gmailWrite('/messages/' + encodeURIComponent(id) + '/trash', access);
+      await verifyFiling(access, [id], 'TRASH');
+    }));
+    receipt.verified = outcomes.filter(outcome => outcome.status === 'fulfilled').length;
+    return { ...receipt, uncertain: current.length - receipt.verified };
+  }
+  const { ids: labelIds, names } = await gmailFolderIndex(access, settings);
+  const target = await ensureLabel(access, labelIds, group, names);
+  const verified = [];
+  for (const archive of [false, true]) {
+    const rows = current.filter(row => row.archive === archive);
+    if (!rows.length) continue;
+    const messageIds = rows.map(row => row.id);
     try {
-      await verifyFiling(access, current, target);
-      return { verified: current.length, skipped, uncertain: 0 };
-    } catch {
-      return { verified: 0, skipped, uncertain: current.length };
+      await gmailWrite('/messages/batchModify', access, {
+        ids: messageIds, addLabelIds: [target], ...(archive && { removeLabelIds: ['INBOX'] })
+      });
+      await verifyFiling(access, messageIds, target, archive ? 'INBOX' : undefined, archive ? undefined : 'INBOX');
+      verified.push(...rows);
+      receipt.verified += rows.length;
+      if (archive) receipt.archived += rows.length;
+    } catch (error) {
+      receipt.uncertain = current.length - verified.length;
+      receipt.detail = error instanceof MailError ? error.message : 'Check the Gmail label before retrying.';
+      break;
     }
   }
-  const outcomes = await Promise.allSettled(current.map(async id => {
-    await gmailWrite('/messages/' + encodeURIComponent(id) + '/trash', access);
-    await verifyFiling(access, [id], 'TRASH');
-  }));
-  const verified = outcomes.filter(outcome => outcome.status === 'fulfilled').length;
-  return { verified, skipped, uncertain: current.length - verified };
+  if (group === 'review' && verified.length) {
+    receipt.recommendations = verified.map(({ id, subject, sender }) => ({ id, subject, sender }));
+    receipt.deleteTicket = seal(config, scope + '/delete', {
+      ids: verified.map(row => row.id), label: target, expires: Date.now() + 60 * 60000
+    }).value;
+  }
+  return receipt;
 }
 
 // Count only on request. Gmail resultSizeEstimate can be far below the real
@@ -415,8 +483,8 @@ async function countChunk(access, source, query, token) {
   return { count, next: token };
 }
 
-async function gmailPage(access, folder, body) {
-  const source = folder === 'all' ? 'all' : folder === 'inbox' ? 'INBOX' : folder === 'trash' ? 'TRASH' : (await labelMap(access)).get(folder);
+async function gmailPage(access, folder, body, settings) {
+  const source = folder === 'all' ? 'all' : folder === 'inbox' ? 'INBOX' : folder === 'trash' ? 'TRASH' : (await labelMap(access, settings)).get(folder);
   const query = (body.query || '').trim();
   if (body.action === 'count') {
     return source ? countChunk(access, source, query, body.pageToken) : { count: 0, next: null };
@@ -451,13 +519,13 @@ async function microsoftInbox(access) {
   }));
 }
 
-async function openMessage(provider, access, id, folder) {
+async function openMessage(provider, access, id, folder, settings) {
   let text;
   if (provider.google) {
     const msg = await read(gmail + '/messages/' + encodeURIComponent(id) + '?format=full', access);
     if (folder === 'trash') {
       if (!msg.labelIds?.includes('TRASH')) throw new MailError('This message is no longer in Trash.');
-    } else checkSource(msg, folder === 'all' ? 'all' : folder === 'inbox' ? 'INBOX' : (await labelMap(access)).get(folder));
+    } else checkSource(msg, folder === 'all' ? 'all' : folder === 'inbox' ? 'INBOX' : (await labelMap(access, settings)).get(folder));
     text = plain(msg.payload) || msg.snippet;
   } else {
     const msg = await read(inbox + '/' + encodeURIComponent(id) + '?$select=body,bodyPreview', access);
@@ -508,18 +576,30 @@ export async function smsInbox(config, store, name, { query = '', unread = false
     })) };
   }
   const search = [unread && 'is:unread', query && '"' + query.replace(/["\\]/g, ' ') + '"'].filter(Boolean).join(' ');
-  const source = folder === 'inbox' ? 'INBOX' : (await labelMap(access)).get(folder);
-  if (!source) return { link, messages: [], filing, trash };
+  const index = folder === 'inbox' ? null : await gmailFolderIndex(access, await gmailFolderSettings(store));
+  const source = index ? index.ids.get(folder) : 'INBOX';
+  const folderName = index?.names[folder];
+  if (!source) return { link, messages: [], filing, trash, folderName };
   const { ids } = await messageIds(access, source, search, undefined, 5);
   const messages = await Promise.all(ids.map(async id => gmailRow(await read(gmail + '/messages/' + encodeURIComponent(id) +
     '?format=metadata&metadataHeaders=Subject&metadataHeaders=From&fields=id,labelIds,payload(headers)', access))));
-  return { link, messages, filing, trash };
+  return { link, messages, filing, trash, folderName };
 }
 
 export async function verifySmsMail(config, store, name) {
   const { provider, access, filing } = await officeConnection(config, store, name);
-  if (provider.google) await messageIds(access, 'INBOX', '', undefined, 1);
-  else await read(inbox + '?$select=id&$top=1', access);
+  // Exercise message retrieval without returning the body, sender or subject.
+  if (provider.google) {
+    const { ids } = await messageIds(access, 'INBOX', '', undefined, 1);
+    if (!ids.length) return { filing, empty: true };
+    const sample = await read(gmail + '/messages/' + encodeURIComponent(ids[0]) + '?format=full&fields=id', access);
+    if (sample.id !== ids[0]) throw new MailError('Gmail could not verify message access.');
+  } else {
+    const { value } = await read(inbox + '?$select=id&$top=1', access);
+    if (!value.length) return { filing, empty: true };
+    const sample = await read(inbox + '/' + encodeURIComponent(value[0].id) + '?$select=id', access);
+    if (sample.id !== value[0].id) throw new MailError('Microsoft could not verify message access.');
+  }
   return { filing };
 }
 
@@ -533,7 +613,7 @@ export async function fileSmsMessage(config, store, expectedLink, id, folder, de
   if (!filing) throw new MailError('Enable Gmail filing in the dashboard first.');
   if (link !== expectedLink) throw new MailError('The Gmail connection changed. List your messages again.');
   return fileMessage(access, id, folder, destination, mode,
-    async () => await sameGmailConnection(store, expectedLink, 'filing') && await authorized());
+    async () => await sameGmailConnection(store, expectedLink, 'filing') && await authorized(), await gmailFolderSettings(store));
 }
 
 export async function trashInboxMessage(config, store, expectedLink, id, authorized, folder = 'inbox') {
@@ -541,13 +621,13 @@ export async function trashInboxMessage(config, store, expectedLink, id, authori
   if (!trash) throw new MailError('Enable Gmail Trash in the AEGIS dashboard first.');
   if (expectedLink !== link) throw new MailError('The Gmail connection changed. List your inbox again.');
   return moveTrash(access, id, folder, false,
-    async () => await sameGmailConnection(store, expectedLink, 'trash') && await authorized());
+    async () => await sameGmailConnection(store, expectedLink, 'trash') && await authorized(), await gmailFolderSettings(store));
 }
 
 export async function smsMessage(config, store, name, expectedLink, id, folder = 'inbox') {
   const { provider, access, link } = await officeConnection(config, store, name);
   if (expectedLink !== link) throw new MailError('The mailbox connection changed. List your inbox again.');
-  return openMessage(provider, access, id, folder);
+  return openMessage(provider, access, id, folder, provider.google ? await gmailFolderSettings(store) : undefined);
 }
 
 async function manage(config, provider, body, res) {
@@ -575,6 +655,29 @@ async function manage(config, provider, body, res) {
     const access = await refreshAccess(store, provider, data, revision);
     return { checks: await gmailReadChecks(access, filing) };
   }
+  if (provider.name === 'gmail' && ['gmail-folders','gmail-folders-save'].includes(body.action)) {
+    if (!filing) throw new MailError('Connect Gmail filing before editing folders.');
+    const access = await refreshAccess(store, provider, data, revision);
+    const current = await gmailFolderSettings(store);
+    if (body.action === 'gmail-folders') {
+      const { names } = await gmailFolderIndex(access, current);
+      return { names, workDomains: current.workDomains };
+    }
+    const names = Object.fromEntries(editableFolders.map(key => [key, typeof body.names?.[key] === 'string' ? body.names[key].trim() : '']));
+    const reserved = /^(?:inbox|spam|trash|sent|drafts?|all|all mail|important|starred|unread|check first|category_.+)$/i;
+    if (Object.values(names).some(value => !value || value.length > 100 || /[\p{Cc}\p{Cf}]/u.test(value) || reserved.test(value)) ||
+        new Set(Object.values(names).map(value => value.toLowerCase())).size !== editableFolders.length) {
+      throw new MailError('Enter a different Gmail label name for each folder. Gmail system labels are reserved.');
+    }
+    if (typeof body.workDomains !== 'string' || body.workDomains.length > 500) throw new MailError('Enter the work email domains, such as example.com.');
+    const workDomains = [...new Set(body.workDomains.toLowerCase().split(/[,\s]+/).filter(Boolean))];
+    if (workDomains.some(domain => !/^(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,63}$/.test(domain))) {
+      throw new MailError('Enter valid work email domains, such as example.com.');
+    }
+    if (!await sameGmailConnection(store, connection(data), 'filing')) throw new MailError('The Gmail connection changed. Open Folders again.');
+    const saved = await change(store, 'gmail_folder_settings', () => ({ names, workDomains }));
+    return { names: (await gmailFolderIndex(access, saved)).names, workDomains };
+  }
   if (body.action === 'disconnect') {
     // Leave a revision marker to invalidate outstanding callbacks and refreshes.
     await store.put(provider.key, { disconnected: true }, revision);
@@ -589,7 +692,7 @@ async function manage(config, provider, body, res) {
   if (body.action === 'connect-trash' && provider.google) {
     return start(config, { ...provider, scope: trashScope }, revision, res);
   }
-  const cleaning = filing && ['cleanup-scan', 'cleanup-move'].includes(body.action);
+  const cleaning = filing && ['cleanup-scan', 'cleanup-move', 'cleanup-delete'].includes(body.action);
   const listing = cleaning || body.action === 'inbox' || (body.action === 'count' && provider.google);
   const trashAction = ['trash', 'restore'].includes(body.action);
   if (!linked || (!listing && !trashAction && !['open', 'file'].includes(body.action))) throw new MailError('Connect your mailbox first.');
@@ -611,14 +714,15 @@ async function manage(config, provider, body, res) {
     throw new MailError('Invalid message.');
   }
   const access = await refreshAccess(store, provider, data, revision);
-  if (trashAction) return moveTrash(access, body.id, folder, body.action === 'restore');
   if (cleaning) return cleanup(config, store, connection(data), access, body, trash);
+  const settings = provider.google ? await gmailFolderSettings(store) : undefined;
+  if (trashAction) return moveTrash(access, body.id, folder, body.action === 'restore', undefined, settings);
   if (body.action === 'file') {
-    return fileMessage(access, body.id, folder, body.destination, body.mode);
+    return fileMessage(access, body.id, folder, body.destination, body.mode, undefined, settings);
   }
-  if (listing) return provider.google ? gmailPage(access, folder, body) :
+  if (listing) return provider.google ? gmailPage(access, folder, body, settings) :
     { messages: await microsoftInbox(access) };
-  return openMessage(provider, access, body.id, folder);
+  return openMessage(provider, access, body.id, folder, settings);
 }
 
 export function mailHandler(name) {
@@ -642,7 +746,7 @@ export function mailHandler(name) {
     try {
       const raw = await rawBody(req);
       const body = raw && JSON.parse(raw);
-      if (!body || raw.length > (body.action === 'cleanup-move' ? 60000 : 2048)) {
+      if (!body || raw.length > (['cleanup-move', 'cleanup-delete'].includes(body.action) ? 60000 : 4096)) {
         return send(400, { error: 'Invalid request.' });
       }
       return send(200, await manage(config, settings(name, config), body, res));

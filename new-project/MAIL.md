@@ -4,7 +4,7 @@ Each provider works independently. AEGIS needs its existing production dashboard
 
 ## Microsoft 365
 
-1. Unlock the production /chats/ page. Under Email, open Microsoft setup and copy the redirect URI. This is the exact production origin followed by /api/microsoft with no trailing slash.
+1. Unlock the production /chats/ page. Under Email, open Microsoft sign-in setup and copy the redirect URI. This is the exact production origin followed by /api/microsoft with no trailing slash.
 2. Register a Web application in Microsoft Entra ID. For work or school accounts use the organization's directory, with IT approval. Add the copied Web redirect. Remove default User.Read. Select Microsoft Graph delegated Mail.Read. AEGIS also requests offline_access for sign-in renewal. No application permissions or send permissions are needed.
 3. Save the Application (client) ID as MICROSOFT_CLIENT_ID and Directory (tenant) ID as MICROSOFT_TENANT_ID in Vercel Production. For a personal Microsoft account register the appropriate personal account type and use consumers as the tenant.
 4. Create a client secret and save its **Value** as MICROSOFT_CLIENT_SECRET in Vercel Production as a Secret. Note its expiry and rotate it before it expires.
@@ -22,7 +22,7 @@ Each provider works independently. AEGIS needs its existing production dashboard
 
 ## Activate and verify
 
-Redeploy the latest production build after saving the settings. Never commit secrets or paste them in chat. Refresh /chats/, unlock, then choose Connect Microsoft 365, Connect read-only or Enable filing. Confirm the account and permissions on the provider's site. If prompted for write or send access, cancel and check the registration. The redirect returns to the locked page. Unlock and choose Read inbox. Open a non-sensitive message and confirm its read status is unchanged in your mail app. Repeat with the second account.
+Redeploy the latest production build after saving the settings. Never commit secrets or paste them in chat. Refresh /chats/, unlock, then choose Sign in with Microsoft, Connect read-only or Enable filing. Confirm the account and permissions on the provider's site. Cancel if prompted for unexpected permissions, such as sending email. The redirect returns to the locked page. Unlock and choose Read inbox. Open a non-sensitive message and confirm its read status is unchanged in your mail app. Repeat with the second account.
 
 OAuth scopes allow reading an entire mailbox. The dashboard shows Gmail in pages of 25 and the latest ten messages from the Microsoft inbox. It displays plain text only. HTML-only messages may show a short preview. Optional inbox texts allow requested summaries through OpenAI. Refresh grants are encrypted in Twilio Sync. Do not log request bodies, authorization headers, sign-in callback query strings or tokens.
 
@@ -37,25 +37,29 @@ Use a harmless message. Open it in Read inbox, select Bills Management and confi
 
 ## Browse and count Gmail
 
-Read inbox and the three filing labels show Gmail's label total when available. Use Next and Previous to change pages. All mail and search include archived and sent messages and exclude drafts, spam and trash. Search accepts Gmail operators, for example `from:shop@example.org older_than:1y`. The promotion shortcut excludes starred and important messages.
+Open Inbox and the filing labels show Gmail's label total when available. Use Next and Previous to change pages. All mail and search include archived and sent messages and exclude drafts, spam and trash. Search accepts Gmail operators, for example `from:shop@example.org older_than:1y`. The promotion shortcut excludes starred and important messages.
 
 For large results without a label total, Count matches walks the message IDs in groups of up to 500. Stop counting abandons the count after the current batch. Incoming mail and mailbox changes while counting can affect totals. Gmail's conversation view may group multiple messages in a single thread.
 
 With filing enabled, open a result in All mail or search to add a label or move the message. A move there clears Inbox when applicable and preserves unrelated labels. AEGIS reads the message back from Gmail to verify individual changes. Use Copy Gmail search to review a large set of matches in Gmail.
 
-## Gmail by text
+## Email by text
 
-Enable Gmail under Calendar, contacts & inbox texts. Text #mail status to check live access, #inbox to list messages, or #folder Check First to list that label. Text “move 1 to Check First” or “label 1 Bills Management” to file a message from the latest numbered list. The list expires after 15 minutes and is tied to the enrolled phone and connected mailbox. With the separate Trash grant enabled, #trash 1 moves the referenced message to Trash. Gmail removes messages from Trash after 30 days. Restore from the Trash view.
+Enable each desired account under Calendar, contacts & inbox texts. Ask “Read my latest Gmail email” or “Read my latest Microsoft 365 email” for a summary. AEGIS preserves the message’s read status. It skips summaries for recognized security messages.
+
+Text #mail status to check access, #inbox to list messages, #read 1 to summarize the first message or #folder Personal to list that Gmail label. Text “move 1 to Personal” or “label 1 Bills” to file from the latest numbered Gmail list. The list expires after 15 minutes and is tied to the enrolled phone and connected mailbox. With the separate Trash grant enabled, #trash 1 moves the referenced message to Trash. Gmail removes messages from Trash after 30 days. Restore from the Trash view.
 
 ## Sort the Gmail inbox
 
-With Gmail filing enabled, select Preview inbox sort. AEGIS uses Gmail search and message headers to identify a short list of candidates. The preview makes no changes.
+Under Folders → Edit, set the Gmail label names and optional work sender domains. AEGIS reuses matching labels including the older Should Delete and Bills Management names. It creates missing labels on first use. Changing a destination leaves existing messages and labels in place.
 
-- Needs attention adds Gmail’s Check First label to likely automated invoices, receipts and deadline notices. These messages stay in Inbox.
-- Old promotions includes unread Gmail Promotions messages over 30 days old with recognizable marketing signals. Trash requires its own grant and starts unselected. Review the individual messages before applying.
-- Messages outside those groups stay untouched. The sorter skips replies, sent mail, already labeled messages and uncertain senders. It also protects starred and important messages from Trash.
+Select Read / sort my inbox and keep the dashboard open. This starts filing. The sorter checks Gmail search results, sender, subject, headers and labels. No message body goes to a model for sorting.
 
-AEGIS rechecks each selected message against the rules before changing it and reads each one back from Gmail afterward. Keep the dashboard open during the operation. Restore a message from Gmail Trash within 30 days, or remove Check First to undo review labeling.
+- Bills covers recognized automated bills and receipts. Work covers senders from your chosen domains. Read messages move out of Inbox. Unread, important and starred messages keep their Inbox label.
+- Looks personal flags likely personal messages and leaves them in Inbox. Only you file into Personal.
+- Recommended to Delete holds likely marketing offers over 30 days old. Starred, important and sensitive-looking messages are excluded. Messages with uncertain classifications are left alone.
+
+AEGIS checks eligibility again before changing each batch and reads Gmail back before counting a change. Review the results by folder. For repeat promotional senders, Opt out in Gmail opens a message where Gmail may offer Unsubscribe. Choose No to keep recommendations or Yes to move only eligible recommendations from this sort to Trash. Gmail permanently deletes messages after 30 days in Trash.
 
 ## Address books
 

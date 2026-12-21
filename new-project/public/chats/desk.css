@@ -85,12 +85,17 @@ h2 { margin-right:auto; }
 .sortBuckets dd { margin:0; font-size:.88rem; }
 #gmailFolders { margin-top:.75rem; }
 #inboxSort label { font-size:.88rem; }
-#inboxSort li { margin-bottom:.4rem; }
+#inboxSort li { margin-bottom:.4rem; overflow-wrap:anywhere; }
+#recommendationList { max-height:18rem; overflow:auto; padding-left:1.2rem; }
+#gmailFolderCard button { overflow-wrap:anywhere; }
 #inboxSort input { width:1rem; height:1rem; vertical-align:middle; accent-color:var(--accent); margin:0 .5rem 0 0; }
 #sortStatus:not(:empty) { margin:.75rem 0 0; font-weight:600; }
-#sortResults > div { padding:.7rem; margin:.7rem 0; background:white; border-radius:.5rem; }
-#sortResults label { margin:0; color:var(--ink); }
-#sortResults ul { color:#526a74; }
+#sortResults:empty { display:none; }
+#sortResults { display:grid; grid-template-columns:1fr 1fr; gap:.45rem .75rem; overflow-wrap:anywhere; }
+#gmailFolderCard { padding:.8rem; margin:.75rem 0; border:1px solid #cedfd9; border-radius:.7rem; }
+#gmailFolderCard h4 { margin:0; }
+#gmailFolderEditor label { display:block; }
+#gmailFolderEditor input { width:100%; box-sizing:border-box; }
 #recentTurns { max-height:18rem; overflow:auto; white-space:pre-wrap; overflow-wrap:anywhere; font-size:.85rem; }
 #recentTurns p { background:white; padding:.65rem; border-radius:.5rem; }
 #recentTurns strong { color:var(--accent); }

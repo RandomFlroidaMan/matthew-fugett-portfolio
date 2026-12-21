@@ -1,6 +1,8 @@
 import { setupCleanup } from './cleanup.js';
 const boxes = ['microsoft', 'gmail'];
-const folders = { inbox: 'Inbox', review: 'Should Delete', check: 'Check First', bills: 'Bills Management', trash: 'Trash' };
+const folders = { inbox: 'Inbox', review: 'Recommended to Delete', bills: 'Bills', personal: 'Personal',
+  work: 'Work', flag: 'Looks personal', check: 'Check First', trash: 'Trash' };
+const editable = ['review','bills','personal','work','flag'];
 const outcomes = {
   connected: 'Read access verified. Unlock to read your inbox.',
   expired: 'This sign-in expired or the connection changed. Start again from the dashboard.',
@@ -27,7 +29,7 @@ export function setupMail(getKey, task) {
     const value = await res.json();
     if (!res.ok) {
       const message = value.error || 'Check the connection and try again.';
-      if (name === 'gmail' && !action.startsWith('cleanup-') && action !== 'status' && action !== 'check-gmail-reads') {
+      if (name === 'gmail' && !action.startsWith('cleanup-') && !['status', 'check-gmail-reads', 'gmail-folders', 'gmail-folders-save'].includes(action)) {
         $('fileResult').textContent = message;
         $('fileResult').scrollIntoView({ block: 'nearest' });
       }
@@ -36,7 +38,34 @@ export function setupMail(getKey, task) {
     return value;
   }
 
-  const clearCleanup = setupCleanup((action, data) => request('gmail', action, data), task);
+  const clearCleanup = setupCleanup((action, data) => request('gmail', action, data), task, folders);
+
+  function showFolderNames(data) {
+    Object.assign(folders, data.names);
+    for (const key of editable) {
+      $('folder-' + key).value = folders[key];
+      $('gmail').querySelector('[data-folder="' + key + '"]').textContent = folders[key];
+    }
+    $('workSenderDomains').value = data.workDomains.join(', ');
+  }
+  async function loadGmailFolders() {
+    showFolderNames(await request('gmail', 'gmail-folders'));
+    $('gmailFolderStatus').textContent = '';
+  }
+  $('editGmailFolders').onclick = task(async () => {
+    await loadGmailFolders();
+    $('gmailFolderEditor').hidden = false;
+    $('folder-review').focus();
+  });
+  $('cancelGmailFolders').onclick = () => { $('gmailFolderEditor').hidden = true; };
+  $('gmailFolderEditor').onsubmit = task(async () => {
+    const names = Object.fromEntries(editable.map(key => [key, $('folder-' + key).value]));
+    const workDomains = $('workSenderDomains').value;
+    showFolderNames(await request('gmail', 'gmail-folders-save', { names, workDomains }));
+    clearCleanup();
+    $('gmailFolderEditor').hidden = true;
+    $('gmailFolderStatus').textContent = 'Folder choices saved.';
+  });
 
   async function status(name) {
     const box = $(name);
@@ -46,10 +75,12 @@ export function setupMail(getKey, task) {
       const { configured, linked, saved, redirect, filing, trash, error } = await request(name, 'status', { check: true });
       const available = linked && !error;
       box.querySelector('code').textContent = redirect;
-      box.querySelector('.connect').hidden = !configured;
+      box.querySelector('.connect').hidden = name === 'gmail' && !configured;
       if (name === 'gmail') {
         clearCleanup(trash);
         $('inboxSort').hidden = !filing || !available;
+        $('gmailFolderCard').hidden = !filing || !available;
+        $('gmailFolderEditor').hidden = true;
         $('allMail').hidden = $('gmailSearch').hidden = !available;
         $('gmailBrowse').hidden = !available;
         $('checkGmailReads').hidden = !linked;
@@ -72,7 +103,14 @@ export function setupMail(getKey, task) {
           linked ? 'Reconnect read-only' : 'Connect read-only';
         box.querySelector('.letters').replaceChildren();
         $('fileResult').textContent = '';
-      } else box.querySelector('.connect').textContent = linked ? 'Reconnect' : 'Connect Microsoft 365';
+        if (available && filing) {
+          try { await loadGmailFolders(); }
+          catch { $('gmailFolderStatus').textContent = 'Gmail labels could not be checked. See Gmail connection settings.'; }
+        }
+      } else {
+        box.dataset.microsoftConfigured = String(configured);
+        box.querySelector('.connect').textContent = linked ? 'Sign in with Microsoft again' : 'Sign in with Microsoft';
+      }
       box.querySelector('.inbox').hidden = !available;
       box.querySelector('.unlink').hidden = !saved;
       if (!available) box.querySelector('.letters').replaceChildren();
@@ -193,6 +231,11 @@ export function setupMail(getKey, task) {
       copy.textContent = 'Copied';
     });
     box.querySelector('.connect').onclick = task(async () => {
+      if (name === 'microsoft' && box.dataset.microsoftConfigured !== 'true') {
+        $('microsoftMailSetup').open = true;
+        $('microsoftMailSetup').scrollIntoView({ block: 'nearest' });
+        return;
+      }
       const { url } = await request(name, 'connect');
       location.assign(url);
     });

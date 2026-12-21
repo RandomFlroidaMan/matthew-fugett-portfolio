@@ -120,18 +120,18 @@
     </section>
     <section id="mail">
       <div class="row"><h2>Email</h2><button id="mailCheck">Check setup</button></div>
-      <small>Anyone with your AEGIS key can open both inboxes. Microsoft 365 mail stays read-only. Gmail filing is optional. Opening a message preserves its read status. Turn on inbox replies under Calendar &amp; contacts.</small>
+      <small>Anyone with your AEGIS key can open both inboxes. Microsoft 365 mail stays read-only. Gmail filing is optional. Opening a message preserves its read status. Turn on inbox replies under Calendar, contacts &amp; inbox texts.</small>
       <p id="mailResult" role="status"></p>
       <div class="mailbox" id="microsoft">
         <h3>Microsoft 365</h3>
         <p role="status">Check setup to see the connection status.</p>
         <div class="row">
-          <button class="primary connect" hidden>Connect Microsoft 365</button>
+          <button class="primary connect">Sign in with Microsoft</button>
           <button class="inbox" hidden>Read inbox</button>
           <button class="unlink" hidden>Disconnect</button>
         </div>
-        <details>
-          <summary>Microsoft setup</summary>
+        <details id="microsoftMailSetup">
+          <summary>Microsoft sign-in setup</summary>
           <ol>
             <li>Open <a href="https://entra.microsoft.com/#view/Microsoft_AAD_RegisteredApps/ApplicationsListBlade" target="_blank" rel="noreferrer">Entra app registrations</a> and select <strong>New registration</strong>. Use a dedicated app named AEGIS Mail. For a work account, get IT approval first and choose your organization only.</li>
             <li>Select <strong>Web</strong> for the redirect URI, paste the address below and register.
@@ -149,29 +149,67 @@
         <p role="status">Check setup to see the connection status.</p>
         <button class="primary" id="gmailConnectAction" hidden>Connect Gmail for sorting</button>
         <div id="inboxSort" hidden>
-          <h4>Sort my inbox</h4>
-          <dl class="sortBuckets">
-            <div><dt>Needs attention</dt><dd>Adds Gmail’s Check First label and keeps the message in Inbox.</dd></div>
-            <div><dt>Old promotions</dt><dd>Moves selected unread marketing mail over 30 days old to Trash.</dd></div>
-            <div><dt>Leave in Inbox</dt><dd>Personal messages and anything AEGIS is unsure about stay untouched.</dd></div>
-          </dl>
-          <div class="row" id="sortActions"><button class="primary" id="previewSort">Preview inbox sort</button></div>
+          <div class="row" id="sortActions"><button class="primary" id="sortInbox">Read / sort my inbox</button></div>
+          <small>Files opened bills and recognized work mail. Keeps unread bills, unread work mail and personal mail in Inbox. Older promotions go to a review folder. Nothing goes to Trash without your Yes.</small>
           <p id="sortStatus" role="status"></p>
-          <div id="sortResults"></div>
-          <p class="trashNotice" id="sortTrashNotice" hidden><strong>Caution.</strong> Gmail permanently deletes messages after 30 days in Trash.</p>
-          <button id="applySort" class="primary" hidden>Apply selected changes</button>
+          <dl id="sortResults" class="sortBuckets"></dl>
+          <details id="sortSenders" hidden>
+            <summary>Recurring promotional senders</summary>
+            <p>Open a message in Gmail to use Gmail’s Unsubscribe button when available.</p>
+            <ul id="sortSendersList"></ul>
+          </details>
+          <div id="trashDecision" hidden>
+            <details id="reviewDetails">
+              <summary>Review these messages</summary>
+              <ul id="recommendationList"></ul>
+              <button type="button" id="moreRecommendations">Show more</button>
+            </details>
+            <p id="trashQuestion"></p>
+            <p class="trashNotice">Gmail permanently deletes messages after 30 days in Trash.</p>
+            <div class="row">
+              <button id="confirmSortTrash">Yes, move to Trash</button>
+              <button id="declineSortTrash">No, keep recommendations</button>
+            </div>
+          </div>
         </div>
-        <div class="row" id="gmailFolders">
+        <div id="gmailFolderCard" hidden>
+          <div class="row"><h4>Folders</h4><button id="editGmailFolders">Edit</button></div>
+          <div class="row" id="gmailFolders">
+            <button data-folder="review" hidden>Recommended to Delete</button>
+            <button data-folder="bills" hidden>Bills</button>
+            <button data-folder="personal" hidden>Personal</button>
+            <button data-folder="work" hidden>Work</button>
+          </div>
+          <p><small>Personal is for manual filing. AEGIS flags likely personal mail in Inbox. Use Edit to set your work email domains.</small></p>
+          <form id="gmailFolderEditor" hidden>
+            <p>Choose the labels AEGIS should use. Existing Gmail labels and messages stay as they are when you change a destination.</p>
+            <label for="folder-review">Recommended to Delete</label>
+            <input id="folder-review" required maxlength="100">
+            <label for="folder-bills">Bills</label>
+            <input id="folder-bills" required maxlength="100">
+            <label for="folder-personal">Personal</label>
+            <input id="folder-personal" required maxlength="100">
+            <label for="folder-work">Work</label>
+            <input id="folder-work" required maxlength="100">
+            <label for="folder-flag">Personal flag label</label>
+            <input id="folder-flag" required maxlength="100">
+            <label for="workSenderDomains">Work email domains (optional)</label>
+            <input id="workSenderDomains" maxlength="500" placeholder="example.com">
+            <small>AEGIS uses these domains to recognize work mail. Messages that are unclear stay in Inbox.</small>
+            <div class="row"><button class="primary">Save folder choices</button><button id="cancelGmailFolders" type="button">Cancel</button></div>
+          </form>
+          <p id="gmailFolderStatus" role="status"></p>
+        </div>
+        <div class="row">
           <button class="inbox" hidden>Open Inbox</button>
-          <button data-folder="check" hidden>Open Check First</button>
           <button data-folder="trash" hidden>Open Trash</button>
         </div>
         <details id="gmailBrowse" hidden>
           <summary>Browse and search Gmail</summary>
           <div class="row">
             <button id="allMail" hidden>All mail</button>
-            <button data-folder="review" hidden>Should Delete (saved label)</button>
-            <button data-folder="bills" hidden>Bills Management</button>
+            <button data-folder="check" hidden>Check First (saved label)</button>
+            <button data-folder="flag" hidden>Looks personal</button>
           </div>
         <form id="gmailSearch" hidden role="search">
           <label for="mailQuery">Search all Gmail, including archived mail</label>
@@ -220,7 +258,7 @@
         <summary>Where to save the settings</summary>
         <p>Open the AEGIS project in <a href="https://vercel.com/dashboard" target="_blank" rel="noreferrer">Vercel</a>. Go to Settings → Environment Variables and select Production. Use Secret for each client secret. Save both sets and redeploy the latest production build once. Return here, refresh, unlock and select Check setup.</p>
       </details>
-      <small>These permissions allow reading all mail. AEGIS shows Gmail in pages of 25 and the latest 10 Microsoft inbox messages and stores an encrypted sign-in grant in Twilio Sync for future access. AEGIS does not save email content. Select only accounts you are allowed to connect. <a href="/privacy/">Privacy</a></small>
+      <small>These permissions allow reading all mail. AEGIS shows Gmail in pages of 25 and the latest 10 Microsoft inbox messages and stores an encrypted sign-in grant in Twilio Sync for future access. AEGIS keeps encrypted references for inbox texts for up to 15 minutes. Select only accounts you are allowed to connect. <a href="/privacy/">Privacy</a></small>
     </section>
     <section>
       <details id="office">
@@ -230,6 +268,7 @@
           <label class="choice"><input type="checkbox" id="textGmail"> Allow Gmail inbox replies and summaries by text</label>
           <label class="choice"><input type="checkbox" id="textMicrosoft"> Allow Microsoft 365 inbox replies and summaries by text</label>
           <small>Use only accounts you can share with AEGIS. Requested email summaries use OpenAI, and SMS replies go through Twilio to your enrolled phone.</small>
+          <small>Ask “Read my latest Gmail email” or “Read my latest Microsoft 365 email.” Text #inbox for a numbered list and #read 1 for the first summary.</small>
           <label for="officeCalendar">Default calendar for events</label>
           <select id="officeCalendar">
             <option value="calendar-google">Google Calendar and Contacts</option>
