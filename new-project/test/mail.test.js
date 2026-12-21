@@ -312,6 +312,38 @@ test('office inbox only searches enabled accounts and summarizes the referenced 
   assert.equal(officeIntent('What’s on my calendar tomorrow?'), true);
 });
 
+test('natural latest mail requests use the selected mailbox and keep search filters intact', async t => {
+  const { begin, calls } = await setup(t);
+  const config = privateSettings(env);
+  const store = await storage(config);
+  for (const name of ['gmail', 'microsoft']) assert.match(await (await begin(name)).done(), /connected$/);
+  await officeSettings({ action:'office-settings', mail:['microsoft','gmail'], calendar:'calendar-google',
+    zone:'America/New_York', minutes:30 }, store);
+  const ask = (text, parse) => officeReply(text, config, store, 42, async () => true, 'c'.repeat(64),
+    parse, async (row, body) => body);
+  for (const [text, expected] of [
+    ['Read my latest Gmail', /Personal note/],
+    ['Please read me my newest Gmail.', /Personal note/],
+    ['Can you show me the most recent message in my Gmail inbox?', /Personal note/],
+    ['Read my last Outlook', /Work note/],
+    ['Summarize my latest Microsoft 365', /Work note/],
+    ['Read my latest mail', /Work note/],
+    ['READ   MY LATEST UNREAD GMAIL, PLEASE!', /Personal note/]
+  ]) {
+    assert(officeIntent(text), text);
+    assert.match(await ask(text), expected, text);
+  }
+  assert(calls.some(c => c.url.searchParams.get('q') === 'is:unread -in:drafts'));
+  const filtered = 'Read my latest Gmail from Alex';
+  assert(officeIntent(filtered));
+  assert.match(await ask(filtered, async () => ({ action:'inbox', account:'gmail', query:'Alex' })), /Gmail inbox/);
+  assert(calls.some(c => c.url.searchParams.get('q') === '"Alex" -in:drafts'));
+  assert(calls.every(c => c.method === 'GET'));
+  for (const other of ['Read my latest work', 'Read my latest', '#outfit Read my latest Gmail', 'Wake me at 6 AM']) {
+    assert.equal(officeIntent(other), false, other);
+  }
+});
+
 test('Outlook meeting uses delegated calendar access and sends only the requested invite', async t => {
   const { begin, flags, calls } = await setup(t);
   flags.scope = 'Calendars.ReadWrite Contacts.Read';
@@ -668,6 +700,8 @@ test('signed Twilio messages drive verified Gmail filing and provider-backed fol
     assert.equal(outbound.at(-1).To, cfg.owner);
     return outbound.at(-1).Body;
   }
+  assert.match(await send('Read my latest Gmail'), /Enable Gmail for texting/);
+  assert.equal(flags.summaryInputs.length, 0);
   assert.match(await send('Can you see my shit?'), /Gmail replies are off/);
   await officeSettings({ action:'office-settings', mail:['gmail'], calendar:'calendar-google',
     zone:'America/New_York', minutes:30 }, store);
@@ -675,7 +709,7 @@ test('signed Twilio messages drive verified Gmail filing and provider-backed fol
   flags.gmailReadFailure = url => url.searchParams.get('format') === 'full'
     ? { errors: [{ reason: 'insufficientPermissions' }] } : undefined;
   assert.match(await send('#mail status'), /could not be verified.*opening a message/);
-  assert.match(await send('Read my latest Gmail email'), /denied access while opening a message/);
+  assert.match(await send('Read my latest Gmail'), /denied access while opening a message/);
   assert.equal(flags.summaryInputs.length, 0);
   flags.gmailReadFailure = undefined;
   assert.match(await send('Can you read my unread Gmail emails?'), /Gmail inbox/);
@@ -683,7 +717,12 @@ test('signed Twilio messages drive verified Gmail filing and provider-backed fol
   assert.match(await send('Show me'), /Gmail inbox[\s\S]*1\. Unread · Hello/);
   assert.match(await send('#read 1'), /Hello\nPersonal summary/);
   assert.match(await send('Can you read my latest Gmail email?'), /Hello\nPersonal summary/);
-  assert.deepEqual(flags.summaryInputs.map(input => input.message), ['Personal note','Personal note']);
+  const beforeRead = calls.length;
+  assert.match(await send('Read my latest Gmail'), /Hello\nPersonal summary/);
+  const reads = calls.slice(beforeRead);
+  assert(reads.every(call => call.method === 'GET'));
+  assert(reads.some(call => call.url.pathname.endsWith('/messages/ab1') && call.url.searchParams.get('format') === 'full'));
+  assert.deepEqual(flags.summaryInputs.map(input => input.message), ['Personal note','Personal note','Personal note']);
   assert(flags.ids.includes('UNREAD'));
   const command = fields('Move the first one to Check First');
   assert.equal((await sendSms(command, 'fake')).status, 403);
@@ -706,6 +745,7 @@ test('signed Twilio messages drive verified Gmail filing and provider-backed fol
   await officeSettings({ action:'office-settings', mail:['gmail','microsoft'], calendar:'calendar-google',
     zone:'America/New_York', minutes:30 }, store);
   assert.match(await send('Read my latest Microsoft 365 email'), /Order\nWork summary/);
+  assert.match(await send('Read my latest Outlook'), /Order\nWork summary/);
   assert.equal(flags.summaryInputs.at(-1).message,'Work note');
   assert.match(await send('#read 1'), /Work summary/);
   assert.match(await send('Move 1 to Personal'), /List your Gmail messages first/);

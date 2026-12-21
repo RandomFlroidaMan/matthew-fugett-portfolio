@@ -41,7 +41,18 @@ const mailCheck = /^(?:#mail\s+status|(?:can|could|do) you (?:see|read|access|ge
 const mailFollowUp = /^(?:can you see (?:it|them)(?: now)?|can you access (?:it|them)(?: now)?|what about (?:work|outlook|gmail|personal)|show me(?: my email)?)[.!?]*$/i;
 const inboxCommand = /^(?:#(?:inbox|mail)(?:\s+(?:gmail|personal|work|outlook|microsoft(?: 365)?))?|(?:check|show|open|list)(?: me)? (?:my |the )?(?:personal |work )?(?:gmail|outlook|microsoft(?: 365)?|email|inbox)(?: inbox)?)[.!?]*$/i;
 const listMail = /^(?:(?:can|could|would) you )?(?:please )?(?:read|show|list|check)(?: me)? (?:my |the )?(?:unread )?(?:(?:gmail|outlook|work|personal|microsoft(?: 365)?) )?(?:emails|inbox|mail)[.!?]*$/i;
-const latestMail = /^(?:(?:can|could|would) you )?(?:please )?(?:read|summarize|open) (?:my |the )?(?:latest|newest|most recent) (?:unread )?(?:(?:gmail|work|outlook|microsoft(?: 365)?) )?(?:email|message)(?: in (?:my )?(?:gmail|work|outlook|microsoft(?: 365)?)(?: inbox)?)?[.!?]*$/i;
+// A provider can itself name a message ("read my latest Gmail"). Use the
+// same recognizer for routing and execution so these requests bypass chat.
+function asksForLatestMail(text) {
+  const request = text.toLowerCase().replace(/\s+/g, ' ').trim()
+    .replace(/[.!?]+$/, '').replace(/,? please$/, '');
+  const match = /^(?:(?:can|could|would|will) you )?(?:please[, ]+)?(?:read|summarize|open|show|check)(?: me)? (?:my |the )?(?:latest|newest|last|most recent) (?:unread )?(.+)$/.exec(request);
+  if (!match) return false;
+  const target = match[1];
+  if (/^(?:gmail|outlook|microsoft 365)$/.test(target)) return true;
+  if (/^(?:gmail|personal|work|outlook|microsoft(?: 365)?) (?:e-?mail|mail|message)$/.test(target)) return true;
+  return /^(?:e-?mail|mail|message)(?: (?:in|from|on) (?:my )?(?:gmail|work|outlook|microsoft(?: 365)?)(?: inbox)?)?$/.test(target);
+}
 const mailboxFrom = text => /\b(?:work|outlook|microsoft)\b/i.test(text) ? 'microsoft' :
   /\b(?:gmail|personal)\b/i.test(text) ? 'gmail' : undefined;
 const folderNames = new Map([
@@ -61,10 +72,12 @@ export async function recentMailAccount(text, store, enrollment, now = Date.now(
 
 export function officeIntent(text) {
   if (trashCommand.test(text) || filingCommand.test(text) || filingQuestion.test(text) || mailCheck.test(text) ||
-      inboxCommand.test(text) || listMail.test(text) || latestMail.test(text) ||
+      inboxCommand.test(text) || listMail.test(text) || asksForLatestMail(text) ||
       folderFrom(folderCommand.exec(text)?.[1]) ||
       /^#(?:inbox|mail|read|trash|move|file|label|folder|calendar|contact)(?:\s|$)/i.test(text)) return true;
   if (/^#/.test(text) || /\b(?:wake[- ]?ups?|alarms?|wake me|morning calls?|call me at)\b/i.test(text)) return false;
+  // Mail requests with a sender or other filter need the office interpreter.
+  if (/^(?:(?:can|could|would|will) you )?(?:please )?(?:read|show|find|search|check|open|summarize|list)\b.*\b(?:gmail|outlook|microsoft 365|e-?mails?)\b/i.test(text)) return true;
   return /^(?:(?:can|could|would) you )?(?:please )?(?:summarize|open|read) (?:email|message|the (?:first|second|third|fourth|fifth) (?:email|message|one))\b/i.test(text) ||
     /\b(?:my (?:inbox|emails?|calendar|agenda)|unread (?:emails?|messages)|inbox|calendar invite|calendar event|address book|contacts?)\b/i.test(text) ||
     /^(?:(?:can|could|would) you )?(?:please )?(?:invite\b|(?:book|schedule|set up) (?:a |the )?(?:meeting|appointment|event|lunch|call)\b)/i.test(text);
@@ -284,7 +297,7 @@ export async function officeReply(text, config, store, enrollment, enrolled, dig
     }
     return summary ? (row.subject || '(No subject)') + '\n' + summary : 'I could not summarize this email. Open it in your mail app.';
   }
-  if (latestMail.test(text)) {
+  if (asksForLatestMail(text)) {
     const name = account || settings.mail[0];
     if (!settings.mail.includes(name)) return 'Enable ' + (names[name] || 'an inbox') + ' for texting under Calendar, contacts & inbox texts.';
     if (!await enrolled()) return;

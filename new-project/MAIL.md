@@ -45,7 +45,7 @@ With filing enabled, open a result in All mail or search to add a label or move 
 
 ## Email by text
 
-Enable each desired account under Calendar, contacts & inbox texts. Ask “Read my latest Gmail email” or “Read my latest Microsoft 365 email” for a summary. AEGIS preserves the message’s read status. It skips summaries for recognized security messages.
+Enable each desired account under Calendar, contacts & inbox texts. Ask “Read my latest Gmail” or “Read my latest Microsoft 365 email” for a summary. AEGIS preserves the message’s read status. It skips summaries for recognized security messages.
 
 Text #mail status to check access, #inbox to list messages, #read 1 to summarize the first message or #folder Personal to list that Gmail label. Text “move 1 to Personal” or “label 1 Bills” to file from the latest numbered Gmail list. The list expires after 15 minutes and is tied to the enrolled phone and connected mailbox. With the separate Trash grant enabled, #trash 1 moves the referenced message to Trash. Gmail removes messages from Trash after 30 days. Restore from the Trash view.
 
