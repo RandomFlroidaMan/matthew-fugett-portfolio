@@ -45,7 +45,7 @@ With filing enabled, open a result in All mail or search to add a label or move 
 
 ## Email by text
 
-Enable each desired account under Calendar, contacts & inbox texts. Ask “Read my latest Gmail” or “Read my latest Microsoft 365 email” for a summary. AEGIS preserves the message’s read status. It skips summaries for recognized security messages.
+Previously selected Microsoft 365 mail is paused for texts. To resume, explicitly select Microsoft 365 in Calendar, contacts & inbox texts and save. Gmail keeps its existing permission. Ask “Read my latest Gmail” or “Read my latest Microsoft 365 email” for a summary. AEGIS preserves the message’s read status. It skips summaries for recognized security messages.
 
 “Find emails about my flight” searches across the mailboxes enabled for SMS. “Search Gmail for insurance” narrows the account. “Search my inbox for insurance” limits the folder. Gmail all-mail searches include archived and sent messages and exclude spam, drafts and Trash. Microsoft uses Graph message search and skips drafts. The providers index mail differently. Results are candidates, not proof of a specific fact.
 

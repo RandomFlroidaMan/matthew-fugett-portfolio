@@ -1036,8 +1036,9 @@ test('SMS help, connection and model status are concise and do not initiate bill
 test('two-line address request keeps the question out of Gmail, verifies a quote and rejects unrelated addresses', async t => {
   const { flags, begin, send, store, calls } = await smsFixture(t);
   await (await begin('gmail')).done();
-  await officeSettings({ action:'office-settings', mail:['gmail','microsoft'], calendar:'calendar-google',
-    zone:'America/New_York', minutes:30 }, store);
+  // Existing deployment had both inboxes selected, with only Gmail connected.
+  await store.put('office_settings', { mail:['gmail','microsoft'], calendar:'calendar-google',
+    zone:'America/New_York', minutes:30 });
   const text = oneMain + '\n\nI need to find the full address';
   const address = '123 Example Highway 301, Sample City, FL 00000';
   const unrelated = '999 Example Road, Sample City, FL 00000';
@@ -1046,7 +1047,7 @@ test('two-line address request keeps the question out of Gmail, verifies a quote
     id:'ab1', labelIds:[], snippet:'Local branch at ' + address + '. Payment center at ' + unrelated
   }) : null;
   const result = await send(text);
-  assert.match(result, /Microsoft 365.*Connect Microsoft 365/);
+  assert.doesNotMatch(result, /Microsoft|Outlook|search failed/i);
   assert(result.includes('Address in the email — ' + address));
   const list = calls.filter(c => c.url.searchParams.has('q'));
   assert.equal(list.length, 1);
@@ -1099,4 +1100,32 @@ test('missing metadata cannot turn a hit into no matches or suppress other heade
   assert.match(partial, /1 message header[\s\S]*1\. Hello/);
   assert.match(await send('Read 1'), /Personal summary/);
   assert(calls.at(-1).url.pathname.endsWith('/ab2'));
+});
+
+test('Microsoft inbox texts stay paused across saved settings and old pages until a fresh opt-in', async t => {
+  const { begin, store, send, calls, tokens } = await smsFixture(t);
+  for (const name of ['gmail','microsoft']) await (await begin(name)).done();
+  const saved = { mail:['microsoft','gmail'], calendar:'calendar-microsoft', zone:'America/New_York', minutes:30 };
+  await store.put('office_settings', saved);
+  const prefs = () => officeSettings({action:'office-read'}, store);
+  assert.deepEqual((await prefs()).mail, ['gmail']);
+  assert.equal((await prefs()).calendar, 'calendar-microsoft');
+  const start = calls.length, grants = tokens.length;
+  assert.match(await send('#calendar settings duration 45'), /45 minutes/);
+  assert.deepEqual((await prefs()).mail, ['gmail']);
+  assert.match(await send('Read my latest email'), /Personal summary/);
+  assert.doesNotMatch(await send('#mail status'), /Microsoft|Outlook/);
+  assert.match(await send(oneMain), /^Gmail matches/);
+  const page = await store.get('office_inbox');
+  const link = page.data.rows[0].link;
+  await store.put('office_inbox', { ...page.data, next:{
+    microsoft:{link:'old',token:'ignored'}, gmail:{link,token:'continue'}
+  } }, page.revision, 900);
+  assert.match(await send('more'), /^Gmail matches/);
+  assert(calls.slice(start).some(c => c.url.searchParams.get('pageToken') === 'continue'));
+  assert(calls.slice(start).every(c => c.url.hostname === 'gmail.googleapis.com'));
+  assert(tokens.slice(grants).every(g => g.client_id === 'google-client'));
+  await officeSettings({ action:'office-settings', ...saved }, store);
+  await send('#calendar settings duration 50');
+  assert.match(await send('Read my latest Outlook'), /Work summary/);
 });

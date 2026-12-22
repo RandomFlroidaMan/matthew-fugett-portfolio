@@ -31,9 +31,22 @@ function validatedSettings(body) {
   return { mail: [...new Set(mail)], calendar, zone, minutes };
 }
 
+// Pause previously selected Microsoft mail until the owner explicitly opts
+// back in. Never grant Gmail implicitly or change calendar/contact permissions.
+function activeSettings(saved) {
+  const settings = { ...defaults, ...saved };
+  if (saved?.microsoftTextOptIn !== true) {
+    settings.mail = settings.mail.filter(name => name !== 'microsoft');
+  }
+  return settings;
+}
+
 export async function officeSettings(body, store) {
-  if (body.action === 'office-read') return { ...defaults, ...(await store.get('office_settings')).data };
-  return change(store, 'office_settings', () => validatedSettings(body));
+  if (body.action === 'office-read') return activeSettings((await store.get('office_settings')).data);
+  const settings = validatedSettings(body);
+  return change(store, 'office_settings', () => ({
+    ...settings, microsoftTextOptIn: settings.mail.includes('microsoft')
+  }));
 }
 
 const trashCommand = /^(?:#trash\s+|(?:trash|delete)\s+(?:email|message)\s+(?:number\s+)?)#?([1-5])[.!?]?$/i;
@@ -295,7 +308,7 @@ export async function officeReply(text, config, store, enrollment, enrolled, dig
       return (mode === 'move' ? 'Moved ' + title + ' to ' : 'Labeled ' + title + ' ') + destination + '. Verified in Gmail.';
     } catch (error) { return officeError(error); }
   }
-  const account = mailboxFrom(text) || recentAccount;
+  const account = mailboxFrom(text) || (settings.mail.includes(recentAccount) ? recentAccount : undefined);
   const saveList = async (name, folder, link, messages) => {
     const rows = messages.map(safeRow);
     await change(store, 'office_inbox', () => ({ enrollment, at: now, name, folder, link, rows }), referenceTTL);
@@ -346,7 +359,8 @@ export async function officeReply(text, config, store, enrollment, enrolled, dig
       terms: searchTerms(request.query), query: request.query, account: request.account,
       folder: request.folder, unread: request.unread, address: request.address === true
     };
-    const selected = more ? Object.keys(previous.next || {}) : request.account ? [request.account] : settings.mail;
+    const selected = more ? Object.keys(previous.next || {}).filter(name => settings.mail.includes(name)) :
+      request.account ? [request.account] : settings.mail;
     if (more && !selected.length) return 'That was the last page of email results.';
     // Invalidate old numbers before a fresh lookup, including failed searches.
     await saveList(null, null, null, []);
@@ -457,7 +471,10 @@ export async function officeReply(text, config, store, enrollment, enrolled, dig
     const setting = field === 'minutes' ? Number(value) : field === 'calendar' ? 'calendar-' + value.toLowerCase() : value;
     if (!await enrolled()) return;
     try {
-      const next = await change(store, 'office_settings', old => validatedSettings({ ...defaults, ...old, [field]: setting }));
+      const next = await change(store, 'office_settings', old => ({
+        ...validatedSettings({ ...activeSettings(old), [field]: setting }),
+        microsoftTextOptIn: old?.microsoftTextOptIn === true
+      }));
       return 'Saved calendar defaults. ' + names[next.calendar] + ' · ' + next.zone + ' · ' + next.minutes + ' minutes.';
     } catch (error) {
       return error instanceof RangeError ? guarded(error.message) : officeError(error);
