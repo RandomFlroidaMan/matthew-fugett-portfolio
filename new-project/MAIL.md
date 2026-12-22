@@ -47,6 +47,10 @@ With filing enabled, open a result in All mail or search to add a label or move 
 
 Enable each desired account under Calendar, contacts & inbox texts. Ask “Read my latest Gmail” or “Read my latest Microsoft 365 email” for a summary. AEGIS preserves the message’s read status. It skips summaries for recognized security messages.
 
+“Find emails about my flight” searches across the mailboxes enabled for SMS. “Search Gmail for insurance” narrows the account. “Search my inbox for insurance” limits the folder. Gmail all-mail searches include archived and sent messages and exclude spam, drafts and Trash. Microsoft uses Graph message search and skips drafts. The providers index mail differently. Results are candidates, not proof of a specific fact.
+
+Up to five numbered matches fit on a page. Say “more” for the next page, “only the ones mentioning renewal” to narrow the search, or “what about Outlook?” to repeat it there. Use “read 2” to pick one or “read it” for a single match. Ask “What’s the due date?” about the selected message. The summary uses up to 10,000 characters of plain text or the provider preview. No attachments are opened. Say FORGET to clear the current email references and recent SMS context.
+
 Text #mail status to check access, #inbox to list messages, #read 1 to summarize the first message or #folder Personal to list that Gmail label. Text “move 1 to Personal” or “label 1 Bills” to file from the latest numbered Gmail list. The list expires after 15 minutes and is tied to the enrolled phone and connected mailbox. With the separate Trash grant enabled, #trash 1 moves the referenced message to Trash. Gmail removes messages from Trash after 30 days. Restore from the Trash view.
 
 ## Sort the Gmail inbox

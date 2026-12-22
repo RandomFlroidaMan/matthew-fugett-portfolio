@@ -2,7 +2,7 @@ import { inOrder } from './text-memory.js';
 import { createHmac } from 'node:crypto';
 import { projectReply } from './projects.js';
 import { fetchPhoto } from './photo.js';
-import { assistant, answerProject, interpretOffice, summarizeOfficeMail } from './assistant.js';
+import { ModelError, textModel, assistant, answerProject, interpretOffice, summarizeOfficeMail } from './assistant.js';
 import { officeIntent, officeReply, recentMailAccount } from './office.js';
 import { change } from './private.js';
 
@@ -105,9 +105,11 @@ export async function replyToText(fields, config, store, generate, defer) {
     throw error;
   }
   if (keyword === 'HELP' || keyword === 'INFO') {
-    return 'AEGIS AI assistant. Text a question for a reply. Message frequency varies. Msg & data rates may apply. Reply STOP to unsubscribe.';
+    return 'Ask a question, search mail, or set a wake-up. For example, “Find emails about my flight” or “Wake me at 6 AM.”';
   }
-  if (keyword === 'PING') return 'AEGIS is connected. Two-way texting works. Reply HELP for help or STOP to unsubscribe.';
+  if (keyword === '#MODEL') return 'Configured text model: ' + textModel() +
+    '. Direct commands such as mail search can run without a model call.';
+  if (keyword === 'PING') return 'Two-way texting works.';
   const enrolled = async () => {
     const current = (await store.get('texts')).data;
     return current?.enabled && current.at === data.at && current.service === data.service &&
@@ -133,11 +135,15 @@ export async function replyToText(fields, config, store, generate, defer) {
       if (answer === undefined && !media && await enrolled()) {
         answer = await assistant(text, config, store, data.at, enrolled, generate);
       }
-    } catch {
-      answer = media ? 'I could not analyze this image. Try a single JPEG or PNG under 5 MB.' :
+    } catch (error) {
+      answer = error instanceof ModelError ? error.message : media ? 'I could not analyze this image. Try a single JPEG or PNG under 5 MB.' :
         'I could not complete that request. If you asked me to change something, check its current status before retrying.';
     }
-    if (answer && await enrolled()) return 'AEGIS: ' + answer + ' Reply STOP to unsubscribe.';
+    if (answer && await enrolled()) {
+      // Keep even model-generated replies free of legacy wrappers.
+      const plain = answer.trim().replace(/^AEGIS:\s*/i, '').replace(/\s*Reply STOP to unsubscribe[.!]?$/i, '').trim();
+      return plain || 'I couldn’t get a usable answer. Try that again.';
+    }
   }
   if (!defer) return processText();
   // Return empty TwiML promptly. The model may take longer than Twilio's webhook timeout.
@@ -148,6 +154,6 @@ export async function replyToText(fields, config, store, generate, defer) {
   }
   defer(inOrder(store, digest, async () => {
     if (await enrolled()) await send(await processText());
-  }).then(done => done || send('AEGIS: Your text timed out waiting for an earlier reply. Please resend. Reply STOP to unsubscribe.'))
+  }).then(done => done || send('Your text timed out waiting for an earlier reply. Please resend.'))
     .catch(() => console.warn('SMS response unavailable.')));
 }

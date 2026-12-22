@@ -223,12 +223,11 @@ export async function projectReply(text, config, store, enrollment, enrolled, an
   if (!response?.trim() || !await current()) return 'The project reply was unavailable. Please retry.';
   const reply = Array.from(response.trim()).slice(0, 900).join('');
   const turns = append(context.texts, prompt, reply);
-  const formatted = '#' + tag + ' · ' + reply;
   try {
     await store.put(threadKey(config, tag), { turns, enrollment, version, at: now }, revision, lifetime(p));
     await setFocus();
   } catch {
-    return formatted + ' I could not save the full context for follow-ups.';
+    return reply + ' I could not save the full context for follow-ups.';
   }
-  return formatted;
+  return reply;
 }

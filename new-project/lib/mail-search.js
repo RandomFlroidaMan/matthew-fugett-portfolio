@@ -1,0 +1,52 @@
+// Parse the request separately from its topic. A search for "work boots"
+// must never switch to the owner's work account.
+export function searchRequest(text) {
+  const request = text.trim().replace(/\s+/g, ' ').replace(/[.?!]+$/, '')
+    .replace(/^(?:(?:can|could|would|will) you |(?:do I have|have I (?:got|received)|are there) )?(?:please )?/i, '');
+  const match = /^(?:(?:check|look (?:through|in|for)|search(?: through)?|find|show|list|read|pull up)(?: me)? )?((?:all |any |my |the |of |unread |personal |work |gmail |outlook |microsoft(?: 365)? )*(?:e-?mails?|mail|messages?|inbox|gmail|outlook|microsoft(?: 365)?)) (?:for|from|about|regarding|mentioning|containing|related to|on) (.+)$/i.exec(request);
+  if (!match) return;
+  const [, scope, query] = match;
+  return {
+    account: /\b(?:outlook|microsoft|work)\b/i.test(scope) ? 'microsoft' :
+      /\b(?:personal|gmail)\b/i.test(scope) ? 'gmail' : undefined,
+    unread: /\bunread\b/i.test(scope), folder: /\binbox\b/i.test(scope) ? 'inbox' : 'all',
+    query: query.trim()
+  };
+}
+
+// Only literal search terms reach the providers. Include common joined
+// spellings of multi-word names, but keep location/number filters distinct.
+export function searchTerms(query) {
+  const parts = query.normalize('NFKC').split(/\s+(?:in|on|near|at|with|for|about|from|and)\s+/i);
+  const groups = parts.map(part => part.match(/[\p{L}\p{N}]+(?:[.@_-][\p{L}\p{N}]+)*/gu) || []).filter(words => words.length);
+  if (!groups.length || query.length > 180 || groups.flat().length > 20) return;
+  const [first, ...rest] = groups;
+  const variants = [first];
+  if (first.length >= 2 && first.length <= 4 && first.every(word => /^\p{L}+$/u.test(word))) {
+    variants.push([first.join('')]);
+    if (first.length > 2) variants.push([first[0] + first[1], ...first.slice(2)]);
+  }
+  return { variants, extra: rest.flat() };
+}
+
+export function providerQuery({ variants, extra }, google, unread, broad = false) {
+  const join = google ? ' ' : ' AND ';
+  const term = word => google ? '"' + word + '"' : word;
+  const group = words => words.length === 1 ? term(words[0]) : '(' + words.map(term).join(join) + ')';
+  const names = variants.map(group);
+  const subject = names.length === 1 ? names[0] : '(' + names.join(' OR ') + ')';
+  return [unread && (google ? 'is:unread' : 'isread:false'), subject,
+    ...(broad ? [] : extra.map(term))].filter(Boolean).join(join);
+}
+
+export const moreResults = /^(?:show (?:me )?)?(?:more(?: (?:emails?|results|matches))?|next (?:page|results|emails?))[.!?]*$/i;
+export const mailQuestion = /^(?:(?:can|could|would) you )?(?:please )?(?:(?:read|open|summari[sz]e|explain)(?: me)? (?:it|that|this|that one|this one|the email)(?: to me)?|what (?:does|did) (?:it|that|the email|that one) say.*|what(?:'s|’s| is) (?:the )?(?:due date|deadline|amount due|address|total|balance|next step)\b.*|(?:is|does|did|when|where|how much|who|which|what|why|can you)\b.*\b(?:it|that one|that email|this email|that message|the email)\b.*)[.!?]*$/i;
+
+// Refinements only apply while the last topic was mail, never in a project.
+export function refinement(text) {
+  const line = text.trim().replace(/[.?!]+$/, '');
+  const account = /^(?:what about|how about|check|try|search|and) (?:my )?(work|outlook|gmail|personal|microsoft(?: 365)?)(?: too| instead)?$/i.exec(line);
+  if (account) return { account: /work|outlook|microsoft/i.test(account[1]) ? 'microsoft' : 'gmail' };
+  const filter = /^(?:only (?:show )?(?:the )?(?:ones|emails|those) (?:with|about|mentioning|from)|narrow (?:it|that|those) (?:down )?to|filter (?:by|for)) (.+)$/i.exec(line);
+  if (filter) return { filter: filter[1] };
+}

@@ -145,15 +145,25 @@ a reply via the approved service. It checks enrollment again before sending.
 Long responses can be billed as multiple SMS segments. Group chats,
 scheduled texts and automatic call summaries are unsupported.
 
-SMS and private chat follow-ups use GPT-5.4 through OpenAI Responses with
-storage disabled. For model access errors the app tries GPT-4.1 mini.
+SMS and private chat follow-ups default to gpt-5.4 through OpenAI Responses with
+storage disabled. OPENAI_TEXT_MODEL overrides this for the deployment. Choose
+a model the project can use with Responses, structured output, tools and any
+required image inputs. There is no automatic downgrade. Text #model to check
+the configured name. This command does not test model availability.
+
+Normal replies have no brand prefix, project tag or unsubscribe footer.
+The one-time enrollment notice and Twilio opt-out handling are separate.
 By default SMS context is separate from call history. Up to 20 exchanges fit in an
 encrypted Sync document, depending on message length. It expires after 24 hours
 of inactivity. Text FORGET
 to clear the context without changing the schedule. Providers can retain operational
 records under their policies.
 
-Text ALARM for current status. A clear request from the enrolled owner, such
+Text ALARM for the schedule and the last recorded attempt on it. If a call
+was requested, AEGIS checks that call's status with Twilio. A completed call
+can include voicemail. Only a spoken acknowledgment or pressing 1 confirms
+a wake-up. Replacing the schedule also replaces this last-attempt information.
+A clear request from the enrolled owner, such
 as “Wake me tomorrow at 4 AM”, takes effect immediately in Tampa time. A
 request like “Call me at 4 AM” uses the next occurrence. A single date
 updates just that morning. SMS also accepts multiple dates and times in a

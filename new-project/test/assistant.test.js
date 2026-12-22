@@ -325,3 +325,70 @@ test('model entries support multiple times, preserve unrelated dates and use Tam
   assert.deepEqual((await store.get('morning')).data.starts,
     ['2026-03-07T10:00Z','2026-03-08T10:00Z','2026-03-11T11:00Z'].map(Date.parse));
 });
+
+test('SMS never silently downgrades on model access errors or executes truncated tool JSON', async t => {
+  const oldKey = process.env.OPENAI_API_KEY;
+  const oldModel = process.env.OPENAI_TEXT_MODEL;
+  process.env.OPENAI_API_KEY = 'test-only';
+  process.env.OPENAI_TEXT_MODEL = 'gpt-test-config';
+  t.after(() => {
+    if (oldKey) process.env.OPENAI_API_KEY = oldKey;
+    else delete process.env.OPENAI_API_KEY;
+    if (oldModel) process.env.OPENAI_TEXT_MODEL = oldModel;
+    else delete process.env.OPENAI_TEXT_MODEL;
+  });
+  const models = [];
+  t.mock.method(globalThis, 'fetch', async (_, init) => {
+    models.push(JSON.parse(init.body).model);
+    if (models.length === 1) return Response.json({error:{message:'private detail'}}, {status:403});
+    return Response.json({status:'completed', output:[{type:'function_call', name:'stop_mornings', arguments:'{'}]});
+  });
+  const { ask, store } = setup();
+  await assert.rejects(ask('question', generate), /configured text model/);
+  assert.deepEqual(models, ['gpt-test-config']);
+  await assert.rejects(ask('second question', generate), /complete request/);
+  assert.equal((await store.get('morning')).data, null);
+});
+
+test('ALARM distinguishes accepted requests from late or unrecorded attempts', async () => {
+  const { ask, store, time } = setup();
+  await ask('Wake me tomorrow at 4 AM');
+  const { data } = await store.get('morning');
+  time.now = data.start + 120000;
+  assert.match(await ask('ALARM'), /No call attempt recorded/);
+  for (const [status, hint] of [['requested', /Answer unconfirmed/], ['missed', /minute late/],
+    ['failed', /code 21215/], ['awake', /confirmed you were awake/]]) {
+    await store.put('morning', { ...data, attempt:1, failureCode:21215, status }, (await store.get('morning')).revision);
+    assert.match(await ask('ALARM'), hint);
+  }
+});
+
+test('a link or long number no longer discards the useful part of an answer', async () => {
+  const { ask } = setup();
+  const result = await ask('How do I start?', async () => 'Start with the checklist. https://example.org or 202-555-0102');
+  assert.match(result, /^Start with the checklist/);
+  assert.doesNotMatch(result, /example|555/);
+});
+
+test('ALARM reads only the current owner call and never treats voicemail as an awake confirmation', async () => {
+  const { ask, store, time } = setup();
+  await ask('Wake me tomorrow at 5 AM');
+  const { data, revision } = await store.get('morning');
+  const sid = 'CA' + 'a'.repeat(32);
+  await store.put('morning', { ...data, status:'requested', attempt:1, sid }, revision);
+  time.now = data.start + 90000;
+  let result;
+  store.client = { calls: id => ({ fetch: async () => {
+    assert.equal(id, sid);
+    if (!result) throw new Error('provider unavailable');
+    return { sid, to: config.owner, from: config.from, ...result };
+  } }) };
+  assert.match(await ask('ALARM'), /Next wake-up.*Answer unconfirmed/);
+  result = {status:'no-answer'};
+  assert.match(await ask('ALARM'), /Twilio reported no answer/);
+  result = {status:'completed'};
+  assert.match(await ask('ALARM'), /possibly voicemail.*unconfirmed/);
+  result = {status:'busy', to:'+12025550103'};
+  assert.doesNotMatch(await ask('ALARM'), /busy/);
+  assert.equal((await store.get('morning')).data.status, 'requested');
+});

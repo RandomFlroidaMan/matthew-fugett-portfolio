@@ -3,10 +3,12 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { change, matches, privateSettings, seal, storage, unseal } from './private.js';
+import { providerQuery } from './mail-search.js';
 import { rawBody } from './voice.js';
 import { senderAddress, shouldArchive, triageGroup, triageHeaders, triageQueries } from './mail-triage.js';
 
 const gmail = 'https://gmail.googleapis.com/gmail/v1/users/me';
+const allMicrosoft = 'https://graph.microsoft.com/v1.0/me/messages';
 const inbox = 'https://graph.microsoft.com/v1.0/me/mailFolders/inbox/messages';
 const graph = 'https://graph.microsoft.com/';
 const googleScope = 'https://www.googleapis.com/auth/gmail.readonly';
@@ -16,7 +18,13 @@ const trashScope = filingScope + ' https://www.googleapis.com/auth/gmail.message
 export const folders = new Map([['inbox', 'Inbox'], ['review', 'Should Delete'], ['check', 'Check First'], ['bills', 'Bills Management'], ['personal', 'Personal'], ['work', 'Work'], ['flag', 'Looks personal']]);
 const nonce = () => randomBytes(32).toString('base64url');
 const options = () => ({ cache: 'no-store', redirect: 'error', signal: AbortSignal.timeout(9000) });
-class MailError extends Error {}
+export class MailError extends Error {}
+
+async function responseObject(response, hint) {
+  const data = await response.json().catch(() => null);
+  if (!data || typeof data !== 'object' || Array.isArray(data)) throw new MailError(hint);
+  return data;
+}
 class ReadLimit extends MailError {}
 
 function settings(name, config) {
@@ -71,7 +79,7 @@ async function exchange(provider, params) {
       ...(!provider.google && { scope: provider.scope }), ...params
     })
   });
-  const tokens = await response.json();
+  const tokens = await responseObject(response, 'The sign-in service returned an incomplete response. Try again shortly.');
   if (!response.ok || !tokens.access_token || tokens.token_type?.toLowerCase() !== 'bearer') {
     throw new MailError(tokens.error === 'invalid_grant' ?
       'Sign in again. The provider declined or expired this connection.' :
@@ -128,6 +136,10 @@ async function read(url, access, retries = 0) {
     ...options(), method: 'GET', headers: { Authorization: 'Bearer ' + access,
       ...(url.startsWith(graph) && { Prefer: 'outlook.body-content-type="text"' }) }
   });
+  if ([502,503,504].includes(response.status) && !retries && !response.headers.has('Retry-After')) {
+    await delay(300);
+    return read(url, access, 1);
+  }
   if (!response.ok) {
     if (url.startsWith(gmail + '/')) {
       const failure = await gmailReadError(url, response);
@@ -147,7 +159,12 @@ async function read(url, access, retries = 0) {
       response.status === 404 ? 'Message or inbox unavailable. Refresh and check the selected mailbox.' :
       'Could not read mail. Retry later or reconnect.');
   }
-  return response.json();
+  try {
+    return await responseObject(response, 'The mail service returned an incomplete response twice. Try again shortly.');
+  } catch (error) {
+    if (retries || !(error instanceof MailError)) throw error;
+    return read(url, access, 1);
+  }
 }
 
 async function callback(config, provider, req, res) {
@@ -245,7 +262,7 @@ async function gmailWrite(path, access, body) {
   }
   if (!response.ok) throw new MailError('Gmail did not confirm the change. Refresh the folder before trying again.');
   if (path === '/messages/batchModify') return; // Gmail returns an empty success response.
-  return response.json();
+  return responseObject(response, 'Gmail did not confirm the change. Check the folder before retrying.');
 }
 
 function checkSource(msg, source) {
@@ -528,7 +545,9 @@ async function openMessage(provider, access, id, folder, settings) {
     } else checkSource(msg, folder === 'all' ? 'all' : folder === 'inbox' ? 'INBOX' : (await labelMap(access, settings)).get(folder));
     text = plain(msg.payload) || msg.snippet;
   } else {
-    const msg = await read(inbox + '/' + encodeURIComponent(id) + '?$select=body,bodyPreview', access);
+    const msg = await read((folder === 'all' ? allMicrosoft : inbox) + '/' + encodeURIComponent(id) +
+      '?$select=body,bodyPreview,isDraft', access);
+    if (msg.isDraft) throw new MailError('Open drafts in your mail app.');
     text = msg.body?.contentType?.toLowerCase() === 'text' ? msg.body.content : msg.bodyPreview;
   }
   return { text: text?.length > 50000 ? text.slice(0, 50000) + '\n[Message shortened]' :
@@ -539,7 +558,7 @@ async function refreshAccess(store, provider, data, revision) {
   if (data.filing) provider.scope = data.trash ? trashScope : filingScope;
   const tokens = await exchange(provider, { grant_type: 'refresh_token', refresh_token: data.refresh });
   if (tokens.refresh_token && tokens.refresh_token !== data.refresh) {
-    await store.put(provider.key, { ...data, ...(data.filing && { link: connection(data) }), refresh: tokens.refresh_token }, revision);
+    await store.put(provider.key, { ...data, link: connection(data), refresh: tokens.refresh_token }, revision);
   }
   return tokens.access_token;
 }
@@ -554,6 +573,47 @@ export async function officeConnection(config, store, name) {
   }
   return { provider, filing: data.filing === true, trash: data.filing === true && data.trash === true, link: connection(data),
     access: await refreshAccess(store, provider, data, revision) };
+}
+
+// Use each provider's index instead of downloading the mailbox. Continuations
+// are private, bound to the original connection and never supplied by SMS.
+export async function smsSearch(config, store, name, spec, limit, cursor) {
+  const { provider, access, link } = await officeConnection(config, store, name);
+  if (cursor && cursor.link !== link) throw new MailError('The mailbox changed. Start a new search.');
+  const { terms, unread, folder } = spec;
+  async function page(broad) {
+    const query = providerQuery(terms, provider.google, unread, broad);
+    const next = token => token ? { link, broad, token } : undefined;
+    if (provider.google) {
+      const { ids, next: token } = await messageIds(access, folder === 'all' ? 'all' : 'INBOX', query, cursor?.token, limit);
+      const messages = await Promise.all(ids.map(async id => {
+        if (!validMessageId(id)) throw new MailError('Gmail returned an invalid message reference.');
+        const msg = await read(gmail + '/messages/' + encodeURIComponent(id) +
+          '?format=metadata&metadataHeaders=Subject&metadataHeaders=From&fields=id,labelIds,payload(headers)', access);
+        if (msg.id !== id) throw new MailError('Gmail could not verify the selected message.');
+        checkSource(msg, folder === 'all' ? 'all' : 'INBOX');
+        return gmailRow(msg);
+      }));
+      return { messages, next: next(token), broad, link };
+    }
+    const base = folder === 'all' ? allMicrosoft : inbox;
+    const params = new URLSearchParams({
+      $select: 'id,from,subject,isRead,isDraft', $top: String(limit), $search: '"' + query + '"'
+    });
+    // Only accept paging parameters from Graph. Never follow redirected URLs.
+    const result = await read(base + '?' + (cursor?.token || params), access);
+    if (!Array.isArray(result.value)) throw new MailError('Microsoft returned an incomplete search result.');
+    const messages = result.value.filter(msg => !msg.isDraft).map(msg => {
+      if (!validMessageId(msg.id)) throw new MailError('Microsoft returned an invalid message reference.');
+      return { id: msg.id, from: msg.from?.emailAddress?.address, subject: msg.subject, unread: !msg.isRead };
+    });
+    const token = result['@odata.nextLink'] && new URL(result['@odata.nextLink']).search.slice(1);
+    if (token && (token === cursor?.token || token.length > 2048)) throw new MailError('Narrow the search to get more results.');
+    return { messages, next: next(token), broad, link };
+  }
+  const result = await page(cursor?.broad || false);
+  if (!cursor && !result.messages.length && !result.next && terms.extra.length) return page(true);
+  return result;
 }
 
 export async function smsInbox(config, store, name, { query = '', unread = false, folder = 'inbox' }) {

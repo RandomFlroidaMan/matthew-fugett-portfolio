@@ -119,7 +119,7 @@ test('signed owner PING works once, other senders and duplicate deliveries recei
   assert.doesNotMatch(await (await request()).text(), /<Message/);
   const fields = { ...incoming, Body: 'Which day?', MessageSid: 'SM' + '2'.repeat(32) };
   const result = await replyToText(fields, cfg, store, async () => 'Thursday');
-  assert.match(result, /AEGIS: Thursday/);
+  assert.match(result, /^Thursday/);
   assert.doesNotMatch(await (await request({ Body: 'STOP' })).text(), /<Message/);
   assert.equal((await store.get('texts')).data.enabled, false);
   assert.equal(await replyToText({ ...fields, MessageSid: 'SM' + '3'.repeat(32) }, cfg, store, assert.fail), undefined);
@@ -176,7 +176,8 @@ test('only the enrolled owner can cancel mornings by SMS and gets one verified r
   assert.equal((await store.get('texts')).data.enabled, true);
   assert.equal(messages.length, 1);
   assert.equal(messages[0].To, cfg.owner);
-  assert.match(messages[0].Body, /AEGIS: Stopped all morning calls.*Tampa time.*Reply STOP to unsubscribe/);
+  assert.match(messages[0].Body, /^Stopped all morning calls.*Tampa time/);
+  assert.doesNotMatch(messages[0].Body, /AEGIS:|unsubscribe/i);
   assert.doesNotMatch(messages[0].Body, /CONFIRM/);
 });
 

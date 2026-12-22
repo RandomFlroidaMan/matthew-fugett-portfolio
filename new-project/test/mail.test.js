@@ -69,6 +69,7 @@ async function setup(t) {
     if (['oauth2.googleapis.com', 'login.microsoftonline.com'].includes(url.hostname)) {
       assert.equal(opts.method, 'POST');
       tokens.push(Object.fromEntries(opts.body));
+      if (flags.emptyToken) return new Response('');
       if (flags.tokenExpired) return Response.json({ error: 'invalid_grant' }, { status: 400 });
       return Response.json({ access_token: 'test-access', refresh_token: 'test-refresh-' + tokens.length,
         token_type: 'Bearer', scope: flags.scope || flags.contactScopes?.[url.hostname] ||
@@ -79,6 +80,8 @@ async function setup(t) {
       return Response.json({ sid: 'SM' + '9'.repeat(32) }, { status: 201 });
     }
     calls.push({ url, method: opts.method, body: opts.body && JSON.parse(opts.body) });
+    const replacement = flags.override?.(url);
+    if (replacement) return replacement;
     assert.equal(opts.headers.Authorization, 'Bearer test-access');
     if (url.hostname === 'gmail.googleapis.com' && flags.gmailReadFailure) {
       const failure = flags.gmailReadFailure(url);
@@ -667,11 +670,9 @@ test('Gmail access checks explain disabled APIs and treat a 403 quota response a
   assert.equal(result.checks[4].status, 'OK');
 });
 
-test('signed Twilio messages drive verified Gmail filing and provider-backed follow-ups', async t => {
-  const { begin, flags, calls, outbound, sendSms, post } = await setup(t);
-  flags.scope = filing;
-  flags.filterByLabel = true;
-  assert.match(await (await begin('gmail', 'connect-filing')).done(), /connected$/);
+async function smsFixture(t) {
+  const fixture = await setup(t);
+  const { outbound, sendSms } = fixture;
   const cfg = privateSettings(env);
   const store = await storage(cfg);
   const service = 'MG' + 'a'.repeat(32);
@@ -700,6 +701,115 @@ test('signed Twilio messages drive verified Gmail filing and provider-backed fol
     assert.equal(outbound.at(-1).To, cfg.owner);
     return outbound.at(-1).Body;
   }
+  return { ...fixture, send, store, fields };
+}
+
+const oneMain = 'Can you check all emails for One Main financial in Florida on 301';
+
+test('signed owner search reaches archived Gmail without a model, pages, then answers about the selected email', async t => {
+  const { flags, calls, begin, send, store } = await smsFixture(t);
+  await (await begin('gmail')).done();
+  await officeSettings({ action:'office-settings', mail:['gmail'], calendar:'calendar-google',
+    zone:'America/New_York', minutes:30 }, store);
+  await store.put('consent', { library: { textOnly: true, active: 'outfit', tags: ['outfit'] } });
+  flags.ids = [];
+  flags.list = params => params.get('pageToken') ? { messages:[{ id:'ab3' }] } :
+    { messages:[{ id:'ab1' },{ id:'ab2' }], nextPageToken:'page2' };
+  const result = await send(oneMain);
+  assert.match(result, /^Gmail matches[\s\S]*1\. Hello[\s\S]*2\. Hello[\s\S]*more/);
+  assert.doesNotMatch(result, /AEGIS:|unsubscribe|STOP|JSON/);
+  const search = calls.find(c => c.url.searchParams.has('q')).url.searchParams;
+  assert.equal(search.has('labelIds'), false);
+  assert.equal(search.get('includeSpamTrash'), 'false');
+  assert.match(search.get('q'), /"OneMain" "financial".*"Florida" "301" -in:drafts/);
+  assert.equal(flags.summaryInputs.length, 0);
+  assert.match(await send('Read it'), /Which email/);
+  assert.match(await send('Read 2'), /Personal summary/);
+  assert.match(await send('Does it mention 301?'), /Personal summary/);
+  assert.equal(flags.summaryInputs.at(-1).question, 'Does it mention 301?');
+  assert(calls.at(-1).url.pathname.endsWith('/messages/ab2'));
+  assert.match(await send('more'), /Gmail matches/);
+  assert(calls.some(c => c.url.searchParams.get('pageToken') === 'page2'));
+  assert.match(await send('Read it'), /Personal summary/);
+  assert(calls.at(-1).url.pathname.endsWith('/messages/ab3'));
+  assert.equal((await store.get('text_context')).data, null);
+  assert(calls.every(c => c.method === 'GET'));
+});
+
+test('mail search retries a broken GET once, rejects bad OAuth without replay and forgets stale results', async t => {
+  const { flags, begin, send, store, tokens } = await smsFixture(t);
+  await (await begin('gmail')).done();
+  await officeSettings({ action:'office-settings', mail:['gmail'], calendar:'calendar-google',
+    zone:'America/New_York', minutes:30 }, store);
+  let n = 0;
+  flags.override = url => url.searchParams.has('q') && ++n === 1 ? new Response('') : null;
+  assert.match(await send(oneMain), /^Gmail matches/);
+  assert.equal(n, 2);
+  n = 0;
+  flags.override = url => url.searchParams.has('q') && ++n ? new Response('{"messages":') : null;
+  const failure = await send(oneMain);
+  assert.match(failure, /Gmail search failed.*incomplete response/);
+  assert.doesNotMatch(failure, /JSON|unexpected|AEGIS:|STOP|no matches/i);
+  assert.equal(n, 2);
+  assert.match(await send('read 1'), /List the inbox first/);
+  assert.match(await send('move 1 to Bills'), /List your Gmail/);
+  flags.override = undefined;
+  flags.emptyToken = true;
+  const before = tokens.length;
+  assert.match(await send(oneMain), /sign-in service returned an incomplete response/);
+  assert.equal(tokens.length, before + 1);
+});
+
+test('search scopes, explicit broader candidates and partial failure stay distinct across accounts', async t => {
+  const { flags, begin, send, store, calls } = await smsFixture(t);
+  for (const name of ['gmail','microsoft']) await (await begin(name)).done();
+  const settings = mail => officeSettings({ action:'office-settings', mail, calendar:'calendar-google',
+    zone:'America/New_York', minutes:30 }, store);
+  await settings(['gmail','microsoft']);
+  flags.list = params => params.get('q').includes('301') ? {} : { messages:[{id:'ab1'}] };
+  const result = await send(oneMain);
+  assert.match(result, /Microsoft 365 matches\n1\. Order/);
+  assert.match(result, /Gmail · Broader matches only.*Florida.*301.*\n2\. Hello/);
+  const lookup = calls.find(c => c.url.searchParams.has('$search')).url;
+  assert.equal(lookup.pathname, '/v1.0/me/messages');
+  assert.match(lookup.searchParams.get('$search'), /OneMain AND financial.*Florida AND 301/);
+  assert.match(await send('read the first one'), /Work summary/);
+  assert.equal(calls.at(-1).url.pathname, '/v1.0/me/messages/A1');
+  assert.match(await send('read 2'), /Personal summary/);
+  await settings(['gmail']);
+  assert.match(await send('Read 1'), /List the inbox/);
+  const before = calls.length;
+  assert.match(await send('Search Outlook for work boots'), /Enable Microsoft 365/);
+  assert.equal(calls.length, before);
+  await settings(['gmail','microsoft']);
+  flags.gmailReadFailure = () => ({ errors:[{ reason:'insufficientPermissions' }] });
+  const partial = await send(oneMain);
+  assert.match(partial, /Gmail search failed/);
+  assert.match(partial, /Microsoft 365 matches/);
+  assert.match(await send('Read it'), /Work summary/);
+  flags.gmailReadFailure = undefined;
+  flags.list = () => ({});
+  assert.match(await send('Find Gmail messages about work boots'), /^Gmail found no matches\.$/);
+  assert.match(await send('Read 1'), /List the inbox/);
+});
+
+test('mail writes with malformed responses do not repeat or claim success', async t => {
+  const { flags, begin, send, store, calls } = await smsFixture(t);
+  flags.scope = filing;
+  await (await begin('gmail', 'connect-filing')).done();
+  await officeSettings({ action:'office-settings', mail:['gmail'], calendar:'calendar-google',
+    zone:'America/New_York', minutes:30 }, store);
+  await send('Show me my Gmail');
+  flags.override = url => url.pathname.endsWith('/modify') ? new Response('') : null;
+  assert.match(await send('move 1 to Bills'), /Gmail did not confirm/);
+  assert.equal(calls.filter(c => c.url.pathname.endsWith('/modify')).length, 1);
+});
+
+test('signed Twilio messages drive verified Gmail filing and provider-backed follow-ups', async t => {
+  const { begin, flags, calls, sendSms, post, send, store, fields } = await smsFixture(t);
+  flags.scope = filing;
+  flags.filterByLabel = true;
+  assert.match(await (await begin('gmail', 'connect-filing')).done(), /connected$/);
   assert.match(await send('Read my latest Gmail'), /Enable Gmail for texting/);
   assert.equal(flags.summaryInputs.length, 0);
   assert.match(await send('Can you see my shit?'), /Gmail replies are off/);
@@ -895,4 +1005,30 @@ test('contact search combines authorized sources and reports when one could not 
     assert.fail,Date.parse('2026-12-19T15:00:00Z'));
   assert.match(invite, /verified unique email address/);
   assert(calls.every(c => c.method === 'GET'));
+});
+
+test('a follow-up narrows the prior search or changes account without leaking mail to general memory', async t => {
+  const { flags, begin, send, store, calls } = await smsFixture(t);
+  for (const name of ['gmail','microsoft']) await (await begin(name)).done();
+  await officeSettings({ action:'office-settings', mail:['gmail','microsoft'], calendar:'calendar-google',
+    zone:'America/New_York', minutes:30 }, store);
+  assert.match(await send('Search Gmail for insurance'), /Gmail matches/);
+  assert.match(await send('Only the ones mentioning renewal'), /Gmail matches/);
+  assert(calls.some(c => c.url.searchParams.get('q') === '"insurance" "renewal" -in:drafts'));
+  assert.match(await send('What about Outlook?'), /Microsoft 365 matches/);
+  assert(calls.some(c => c.url.searchParams.get('$search') === '"insurance AND renewal"'));
+  assert.equal(flags.summaryInputs.length, 0);
+  assert.equal((await store.get('text_context')).data, null);
+  await send('FORGET');
+  assert.match(await send('Read 1'), /List the inbox first/);
+});
+
+test('SMS help, connection and model status are concise and do not initiate billable model calls', async t => {
+  const { sendSms, fields, flags } = await smsFixture(t);
+  for (const body of ['HELP','INFO','PING','#model']) {
+    const result = await (await sendSms(fields(body))).text();
+    assert.match(result, /<Message>/);
+    assert.doesNotMatch(result, /STOP|AEGIS:|unsubscribe/i);
+  }
+  assert.equal(flags.summaryInputs.length, 0);
 });
