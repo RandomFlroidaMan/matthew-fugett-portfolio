@@ -49,7 +49,7 @@ async function setup(t) {
       const input = JSON.parse(body.input);
       flags.summaryInputs.push(input);
       return Response.json({ object: 'response', status: 'completed', output: [{ type: 'message', role: 'assistant',
-        content: [{ type: 'output_text', text: input.message === 'Work note' ? 'Work summary.' : 'Personal summary.' }] }] });
+        content: [{ type: 'output_text', text: flags.answer ?? (input.message === 'Work note' ? 'Work summary.' : 'Personal summary.') }] }] });
     }
     assert.equal(opts.redirect, 'error');
     if (url.hostname === 'sync.twilio.com') {
@@ -721,7 +721,7 @@ test('signed owner search reaches archived Gmail without a model, pages, then an
   const search = calls.find(c => c.url.searchParams.has('q')).url.searchParams;
   assert.equal(search.has('labelIds'), false);
   assert.equal(search.get('includeSpamTrash'), 'false');
-  assert.match(search.get('q'), /"OneMain" "financial".*"Florida" "301" -in:drafts/);
+  assert.match(search.get('q'), /"OneMain" "financial".*"Florida" "FL"} "301" -in:drafts/);
   assert.equal(flags.summaryInputs.length, 0);
   assert.match(await send('Read it'), /Which email/);
   assert.match(await send('Read 2'), /Personal summary/);
@@ -1031,4 +1031,72 @@ test('SMS help, connection and model status are concise and do not initiate bill
     assert.doesNotMatch(result, /STOP|AEGIS:|unsubscribe/i);
   }
   assert.equal(flags.summaryInputs.length, 0);
+});
+
+test('two-line address request keeps the question out of Gmail, verifies a quote and rejects unrelated addresses', async t => {
+  const { flags, begin, send, store, calls } = await smsFixture(t);
+  await (await begin('gmail')).done();
+  await officeSettings({ action:'office-settings', mail:['gmail','microsoft'], calendar:'calendar-google',
+    zone:'America/New_York', minutes:30 }, store);
+  const text = oneMain + '\n\nI need to find the full address';
+  const address = '123 Example Highway 301, Sample City, FL 00000';
+  const unrelated = '999 Example Road, Sample City, FL 00000';
+  flags.answer = address;
+  flags.override = url => url.searchParams.get('format') === 'full' ? Response.json({
+    id:'ab1', labelIds:[], snippet:'Local branch at ' + address + '. Payment center at ' + unrelated
+  }) : null;
+  const result = await send(text);
+  assert.match(result, /Microsoft 365.*Connect Microsoft 365/);
+  assert(result.includes('Address in the email — ' + address));
+  const list = calls.filter(c => c.url.searchParams.has('q'));
+  assert.equal(list.length, 1);
+  const params = list[0].url.searchParams;
+  assert.match(params.get('q'), /OneMain.*Florida.*"FL".*301/);
+  assert.doesNotMatch(params.get('q'), /need|find|address|full/);
+  assert.match(flags.summaryInputs.at(-1).question, /street address.*301/);
+  for (const invalid of [unrelated, '999 Fake Highway 301, Sample City, FL 00000']) {
+    flags.answer = invalid;
+    const response = await send(text);
+    assert.match(response, /couldn’t verify the requested street address/);
+    assert(!response.includes(invalid));
+  }
+  assert(calls.every(call => call.method === 'GET'));
+});
+
+test('empty projected body retries without fields, preserving search scope and distinguishing a valid zero', async t => {
+  const { flags, begin, send, store, calls } = await smsFixture(t);
+  await (await begin('gmail')).done();
+  await officeSettings({ action:'office-settings', mail:['gmail'], calendar:'calendar-google',
+    zone:'America/New_York', minutes:30 }, store);
+  flags.override = url => {
+    if (!url.searchParams.has('q')) return;
+    return url.searchParams.has('fields') ? new Response('') : Response.json({ resultSizeEstimate:0 });
+  };
+  assert.equal(await send(oneMain + '\nI need to find the full address'), 'Gmail found no matches.');
+  const pages = calls.filter(c => c.url.searchParams.has('q')).map(c => c.url.searchParams);
+  assert.equal(pages.length, 4);
+  for (const i of [0,2]) {
+    assert.match(pages[i].get('fields'), /resultSizeEstimate/);
+    const original = new URLSearchParams(pages[i]);
+    original.delete('fields');
+    assert.equal(original.toString(), pages[i + 1].toString());
+  }
+  assert.equal(flags.summaryInputs.length, 0);
+});
+
+test('missing metadata cannot turn a hit into no matches or suppress other headers', async t => {
+  const { flags, begin, send, store, calls } = await smsFixture(t);
+  await (await begin('gmail')).done();
+  await officeSettings({ action:'office-settings', mail:['gmail'], calendar:'calendar-google',
+    zone:'America/New_York', minutes:30 }, store);
+  flags.override = url => url.pathname.endsWith('/ab1') ? new Response('') : null;
+  const result = await send(oneMain);
+  assert.match(result, /Gmail found matches.*1 message header/);
+  assert.doesNotMatch(result, /no matches|Broader matches|search failed/i);
+  assert.equal(calls.filter(c => c.url.searchParams.has('q')).length,1);
+  flags.list = () => ({messages:[{id:'ab1'},{id:'ab2'}]});
+  const partial = await send(oneMain);
+  assert.match(partial, /1 message header[\s\S]*1\. Hello/);
+  assert.match(await send('Read 1'), /Personal summary/);
+  assert(calls.at(-1).url.pathname.endsWith('/ab2'));
 });

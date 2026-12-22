@@ -5,12 +5,15 @@ export function searchRequest(text) {
     .replace(/^(?:(?:can|could|would|will) you |(?:do I have|have I (?:got|received)|are there) )?(?:please )?/i, '');
   const match = /^(?:(?:check|look (?:through|in|for)|search(?: through)?|find|show|list|read|pull up)(?: me)? )?((?:all |any |my |the |of |unread |personal |work |gmail |outlook |microsoft(?: 365)? )*(?:e-?mails?|mail|messages?|inbox|gmail|outlook|microsoft(?: 365)?)) (?:for|from|about|regarding|mentioning|containing|related to|on) (.+)$/i.exec(request);
   if (!match) return;
-  const [, scope, query] = match;
+  const [, scope, topic] = match;
+  // A trailing request describes what to extract, not words the sender wrote.
+  const detail = /[.,!?;\s]+(?:i (?:need|want)(?: to (?:find|get|see|know))?|(?:can|could|would) you (?:find|get|give me|tell me)|(?:please )?(?:find|give me|tell me)|what(?:'s|’s| is)) (?:me )?(?:the |their |its )?(?:full |exact |street |physical |mailing )*address$/i.exec(topic);
+  const query = detail ? topic.slice(0, detail.index) : topic;
   return {
     account: /\b(?:outlook|microsoft|work)\b/i.test(scope) ? 'microsoft' :
       /\b(?:personal|gmail)\b/i.test(scope) ? 'gmail' : undefined,
     unread: /\bunread\b/i.test(scope), folder: /\binbox\b/i.test(scope) ? 'inbox' : 'all',
-    query: query.trim()
+    query: query.trim(), ...(detail && { address: true })
   };
 }
 
@@ -31,7 +34,7 @@ export function searchTerms(query) {
 
 export function providerQuery({ variants, extra }, google, unread, broad = false) {
   const join = google ? ' ' : ' AND ';
-  const term = word => google ? '"' + word + '"' : word;
+  const term = word => google ? (word.toLowerCase() === 'florida' ? '{"Florida" "FL"}' : '"' + word + '"') : word;
   const group = words => words.length === 1 ? term(words[0]) : '(' + words.map(term).join(join) + ')';
   const names = variants.map(group);
   const subject = names.length === 1 ? names[0] : '(' + names.join(' OR ') + ')';

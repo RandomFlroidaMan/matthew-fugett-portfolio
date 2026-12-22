@@ -51,6 +51,10 @@ Enable each desired account under Calendar, contacts & inbox texts. Ask “Read 
 
 Up to five numbered matches fit on a page. Say “more” for the next page, “only the ones mentioning renewal” to narrow the search, or “what about Outlook?” to repeat it there. Use “read 2” to pick one or “read it” for a single match. Ask “What’s the due date?” about the selected message. The summary uses up to 10,000 characters of plain text or the provider preview. No attachments are opened. Say FORGET to clear the current email references and recent SMS context.
 
+An address request can follow the search, for example “Find Gmail messages for the clinic in Florida on 301. I need to find the full address.” The search uses the topic separately. A single visible result can be opened for the address. With multiple results, choose a number. The requested address must appear in the available text, including a specified highway number. A quote from a message cannot verify that a location is still current.
+
+An incomplete Gmail list is retried without the partial field selection, keeping the same search and page limit. A failed lookup is reported separately from valid zero results and from matches whose headers could not be retrieved.
+
 Text #mail status to check access, #inbox to list messages, #read 1 to summarize the first message or #folder Personal to list that Gmail label. Text “move 1 to Personal” or “label 1 Bills” to file from the latest numbered Gmail list. The list expires after 15 minutes and is tied to the enrolled phone and connected mailbox. With the separate Trash grant enabled, #trash 1 moves the referenced message to Trash. Gmail removes messages from Trash after 30 days. Restore from the Trash view.
 
 ## Sort the Gmail inbox

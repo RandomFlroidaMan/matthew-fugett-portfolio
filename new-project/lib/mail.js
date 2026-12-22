@@ -26,6 +26,7 @@ async function responseObject(response, hint) {
   return data;
 }
 class ReadLimit extends MailError {}
+class IncompleteRead extends MailError {}
 
 function settings(name, config) {
   const calendar = name.startsWith('calendar-');
@@ -160,10 +161,15 @@ async function read(url, access, retries = 0) {
       'Could not read mail. Retry later or reconnect.');
   }
   try {
-    return await responseObject(response, 'The mail service returned an incomplete response twice. Try again shortly.');
+    return await responseObject(response, 'The mail service returned an incomplete response. Try again shortly.');
   } catch (error) {
-    if (retries || !(error instanceof MailError)) throw error;
-    return read(url, access, 1);
+    if (!(error instanceof MailError)) throw error;
+    if (retries) throw new IncompleteRead(error.message);
+    // A partial response can omit every requested field on an empty page.
+    // Retry the same list query with Gmail's full envelope, never a wider scope.
+    const retry = new URL(url);
+    if (url.startsWith(gmail + '/messages?')) retry.searchParams.delete('fields');
+    return read(retry.href, access, 1);
   }
 }
 
@@ -347,12 +353,19 @@ async function moveTrash(access, id, folder, restore = false, authorized = () =>
 // Keep the page token opaque. Only Google supplies the next token, never a URL.
 async function messageIds(access, source, query, pageToken, limit) {
   const params = new URLSearchParams({
-    maxResults: limit, fields: 'messages(id),nextPageToken', includeSpamTrash: String(source === 'TRASH')
+    maxResults: limit, fields: 'messages(id),nextPageToken,resultSizeEstimate', includeSpamTrash: String(source === 'TRASH')
   });
   if (source !== 'all') params.set('labelIds', source);
   if (source === 'all' || query) params.set('q', (query + ' -in:drafts').trim());
   if (pageToken) params.set('pageToken', pageToken);
   const page = await read(gmail + '/messages?' + params, access);
+  // A valid empty object (or zero estimate) differs from a missing HTTP body.
+  // The estimate can be inaccurate. Never use it to stop pagination.
+  if (page.error || (page.messages !== undefined && !Array.isArray(page.messages)) ||
+      (page.nextPageToken != null && typeof page.nextPageToken !== 'string') ||
+      (!page.messages?.length && !page.nextPageToken && page.resultSizeEstimate > 0)) {
+    throw new IncompleteRead('Gmail returned incomplete search results. I couldn’t verify the matches.');
+  }
   const next = page.nextPageToken || null;
   if (next && next === pageToken) throw new MailError('Gmail could not advance. Refresh the folder.');
   return { ids: (page.messages || []).map(m => m.id), next };
@@ -585,8 +598,16 @@ export async function smsSearch(config, store, name, spec, limit, cursor) {
     const query = providerQuery(terms, provider.google, unread, broad);
     const next = token => token ? { link, broad, token } : undefined;
     if (provider.google) {
-      const { ids, next: token } = await messageIds(access, folder === 'all' ? 'all' : 'INBOX', query, cursor?.token, limit);
-      const messages = await Promise.all(ids.map(async id => {
+      let found;
+      try {
+        found = await messageIds(access, folder === 'all' ? 'all' : 'INBOX', query, cursor?.token, limit);
+      } catch (error) {
+        if (!(error instanceof IncompleteRead)) throw error;
+        const stage = broad ? 'No exact matches. The broader search' : 'The search';
+        throw new MailError(stage + ' returned an incomplete response. I couldn’t verify the results.');
+      }
+      const { ids, next: token } = found;
+      const headers = await Promise.allSettled(ids.map(async id => {
         if (!validMessageId(id)) throw new MailError('Gmail returned an invalid message reference.');
         const msg = await read(gmail + '/messages/' + encodeURIComponent(id) +
           '?format=metadata&metadataHeaders=Subject&metadataHeaders=From&fields=id,labelIds,payload(headers)', access);
@@ -594,7 +615,11 @@ export async function smsSearch(config, store, name, spec, limit, cursor) {
         checkSource(msg, folder === 'all' ? 'all' : 'INBOX');
         return gmailRow(msg);
       }));
-      return { messages, next: next(token), broad, link };
+      // One inaccessible message must not erase other matches. Keep unreadable
+      // references out of the numbered list used by subsequent filing commands.
+      const messages = headers.filter(item => item.status === 'fulfilled').map(item => item.value);
+      const missingHeaders = headers.length - messages.length;
+      return { messages, missingHeaders, next: next(token), broad, link };
     }
     const base = folder === 'all' ? allMicrosoft : inbox;
     const params = new URLSearchParams({
@@ -612,7 +637,7 @@ export async function smsSearch(config, store, name, spec, limit, cursor) {
     return { messages, next: next(token), broad, link };
   }
   const result = await page(cursor?.broad || false);
-  if (!cursor && !result.messages.length && !result.next && terms.extra.length) return page(true);
+  if (!cursor && !result.messages.length && !result.missingHeaders && !result.next && terms.extra.length) return page(true);
   return result;
 }
 

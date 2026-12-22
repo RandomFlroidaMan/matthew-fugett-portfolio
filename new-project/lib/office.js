@@ -302,7 +302,7 @@ export async function officeReply(text, config, store, enrollment, enrolled, dig
     return rows;
   };
   const topic = name => change(store, 'office_mail_topic', () => ({ name, enrollment, at: now }), referenceTTL);
-  async function readSelected(name, link, row, folder, question) {
+  async function readSelected(name, link, row, folder, question, addressSearch) {
     if (!row) return 'No matching messages in your ' + names[name] + ' inbox.';
     if (secretTopic.test(row.subject)) return 'This looks like a sign-in or security email. Open it in your mail app.';
     if (!await enrolled()) return;
@@ -311,7 +311,22 @@ export async function officeReply(text, config, store, enrollment, enrolled, dig
     if (!await enrolled()) return;
     let summary;
     try {
-      summary = guarded(await summarize(row, message.slice(0, 10000), question));
+      const excerpt = message.slice(0, 10000);
+      if (addressSearch) {
+        const prompt = 'Find the requested street address for ' + addressSearch.query +
+          '. Return only a single verbatim address from this message, including city and state. ' +
+          'Exclude unrelated footers, home addresses and payment addresses. Return NONE if ambiguous or absent.';
+        const quote = guarded(await summarize(row, excerpt, prompt));
+        // Never invent an address. Require a literal passage and the requested
+        // road number when a numbered highway was specified.
+        const road = /\bon\s+(?:(?:us|hwy|highway|route)[ -]*)?(\d+)\b/i.exec(addressSearch.query)?.[1];
+        if (quote.length < 10 || quote.length > 200 || !/\d/.test(quote) ||
+            !clean(excerpt, 10000).includes(quote) || (road && !quote.split(/\D+/).includes(road))) {
+          return 'I couldn’t verify the requested street address in the available email text.';
+        }
+        return 'Address in the email — ' + quote;
+      }
+      summary = guarded(await summarize(row, excerpt, question));
     } catch (error) {
       if (error instanceof ModelError) return 'I opened this email. ' + error.message;
       return 'I opened this email, but the summary service is unavailable. Your message is unchanged.';
@@ -328,7 +343,8 @@ export async function officeReply(text, config, store, enrollment, enrolled, dig
   async function lookup(request, more = false) {
     if (more && (!fresh || !previous.search)) return 'Which emails should I search for?';
     const spec = more ? previous.search : {
-      terms: searchTerms(request.query), query: request.query, account: request.account, folder: request.folder, unread: request.unread
+      terms: searchTerms(request.query), query: request.query, account: request.account,
+      folder: request.folder, unread: request.unread, address: request.address === true
     };
     const selected = more ? Object.keys(previous.next || {}) : request.account ? [request.account] : settings.mail;
     if (more && !selected.length) return 'That was the last page of email results.';
@@ -354,6 +370,11 @@ export async function officeReply(text, config, store, enrollment, enrolled, dig
       const label = names[name] + (spec.folder === 'inbox' ? ' inbox' : '');
       if (error) { lines.push(label + ' search failed. ' + error); continue; }
       if (page.next) next[name] = page.next;
+      if (page.missingHeaders) {
+        lines.push(label + ' found ' + (broad ? 'broader ' : '') + 'matches. I couldn’t read ' +
+          page.missingHeaders + (page.missingHeaders === 1 ? ' message header.' : ' message headers.'));
+        if (!messages.length) continue;
+      }
       if (!messages.length) {
         lines.push(label + (page.next ? ' has no eligible results on this page.' : ' found no matches.'));
         continue;
@@ -369,7 +390,16 @@ export async function officeReply(text, config, store, enrollment, enrolled, dig
     await change(store, 'office_inbox', () => ({
       enrollment, at: now, folder: spec.folder, rows, search: spec, next
     }), referenceTTL);
-    if (rows.length) lines.push(rows.length === 1 ? 'Say “read it” for details.' : 'Say “read 1” to open a match.');
+    if (spec.address && rows.length === 1) {
+      const [row] = rows;
+      try {
+        const answer = await readSelected(row.name, row.link, row, spec.folder, undefined, spec);
+        if (answer) lines.push(answer);
+      } catch (error) { lines.push('I found a match but couldn’t open it. ' + officeError(error)); }
+    } else if (rows.length) {
+      lines.push(spec.address ? 'Which one? Say “read 1” to check its address.' :
+        rows.length === 1 ? 'Say “read it” for details.' : 'Say “read 1” to open a match.');
+    }
     if (Object.keys(next).length) lines.push('Say “more” for the next page.');
     return lines.join('\n');
   }
@@ -482,7 +512,8 @@ export async function officeReply(text, config, store, enrollment, enrolled, dig
         return 'List the inbox first, then text #read followed by the message number.';
       }
       await topic(name);
-      const answer = await readSelected(name, row.link || data.link, row, data.folder);
+      const answer = await readSelected(name, row.link || data.link, row, data.folder, undefined,
+        data.search?.address && !/summari[sz]e/i.test(text) ? data.search : undefined);
       await change(store, 'office_inbox', old => old?.at === data.at && old.enrollment === enrollment &&
         { ...old, selected: plan.number - 1 }, referenceTTL);
       return answer;
