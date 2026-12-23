@@ -153,7 +153,8 @@ test('SMS Responses request uses recent messages and restricted tools, with no r
   });
   const result = await generate('and my alarm?', [{ role: 'user', content: 'Good morning' }], Date.now());
   assert.equal(params.store, false);
-  assert.equal(params.model, 'gpt-5.4');
+  assert.equal(params.model, 'gpt-6.3-astra');
+  assert.equal(params.reasoning, undefined);
   assert.equal(params.input.length, 2);
   assert.deepEqual(params.tools.map(t => t.name), ['alarm_status', 'stop_mornings', 'set_mornings']);
   assert.equal(result.action, 'alarm_status');

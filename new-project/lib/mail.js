@@ -371,7 +371,7 @@ async function messageIds(access, source, query, pageToken, limit) {
   return { ids: (page.messages || []).map(m => m.id), next };
 }
 
-function connection(data) {
+export function connection(data) {
   return data.link || createHash('sha256').update(data.refresh).digest('hex');
 }
 
@@ -840,4 +840,13 @@ export function mailHandler(name) {
         'Mail temporarily unavailable. Retry or check the connection settings.' });
     }
   };
+}
+
+// Reuse one access grant for the page. Concurrent refreshes can invalidate
+// each other, and a single missing message must not discard the whole page.
+export async function gmailEvidence(config, store, rows, folder) {
+  const { provider, access, link } = await officeConnection(config, store, 'gmail');
+  if (rows.some(row => row.link !== link || row.name !== 'gmail')) throw new MailError('The mailbox changed. Start a new search.');
+  const settings = await gmailFolderSettings(store);
+  return Promise.allSettled(rows.map(row => openMessage(provider, access, row.id, folder, settings)));
 }

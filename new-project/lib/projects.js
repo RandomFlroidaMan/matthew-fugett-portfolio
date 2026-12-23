@@ -131,7 +131,7 @@ export async function voiceProject(store, config, generation) {
 // enrollment, settings change or day of inactivity resets it to the default.
 async function focusFor(store, library, enrollment, now) {
   const { data } = await store.get('sms_focus');
-  if (data?.generation === library.generation && data.enrollment === enrollment &&
+  if (data && data.generation === library.generation && data.enrollment === enrollment &&
       now - data.at < daySeconds * 1000 && library.tags.includes(data.tag)) return data;
   return { tag: library.active };
 }
@@ -230,4 +230,18 @@ export async function projectReply(text, config, store, enrollment, enrolled, an
     return reply + ' I could not save the full context for follow-ups.';
   }
   return reply;
+}
+
+// The short cross-tool conversation must follow the active SMS project.
+// Never pass notebook contents, call records or the project PIN to routing.
+export async function smsScope(store, config, enrollment) {
+  const library = (await store.get('consent')).data?.library;
+  if (!library?.enabled && !library?.textOnly) {
+    return { key: 'default', prior:recent((await store.get('text_context')).data, enrollment, Date.now()) };
+  }
+  const { tag } = await focusFor(store, library, enrollment, Date.now());
+  const [note, thread] = await Promise.all([store.get(noteKey(config, tag)), store.get(threadKey(config, tag))]);
+  const version = note.data?.version || '';
+  const prior = thread.data?.version === version ? recent(thread.data, enrollment, Date.now(), lifetime(library)) : [];
+  return { key: digest(config, JSON.stringify([library.generation, tag, version])), tag, prior };
 }

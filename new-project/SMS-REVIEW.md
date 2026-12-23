@@ -10,18 +10,18 @@ The previous office error handler returned exception text directly. Empty or cut
 
 | Area | Result |
 | --- | --- |
-| Routing | Common account searches run directly before chat, even with project memory active. Less conventional mail requests can use the structured office interpreter. |
-| Scope | Generic keyword searches use all SMS-enabled mailboxes. A named mailbox limits the request. Search terms may match joined or separated names. Broader candidates are identified when additional terms could not be matched. A failed provider is reported separately. |
+| Routing | Ordinary SMS reaches a structured conversation planner before the older matchers. It can answer, ask one focused question, or delegate to a tool. Reserved carrier controls, diagnostics and explicit shortcuts stay independent. |
+| Scope | The agent uses SMS-enabled Gmail. Microsoft mail remains paused unless explicitly re-enabled. The original account-specific search path remains available. Search terms may match joined or separated names. Broader candidates are identified when additional terms could not be matched. A failed provider is reported separately. |
 | Follow-ups | Short-lived, encrypted references remember the query, page, provider, connection and selected message. A fresh search clears the old numbers first. A question about a selected message reads it again. A mailbox change or expired reference blocks reuse. |
 | Errors | Empty or malformed mail reads can retry once. Some throttled Gmail reads have a separate bounded backoff. Token exchanges and writes are never replayed on a parsing failure. Errors have fixed guidance. Invalid model arguments cannot trigger an action. |
-| Model and cost | Default gpt-5.4 is configurable. A 403 or 404 used to trigger a silent gpt-4.1-mini request. The new path reports the error instead. Simple searches and status checks skip generation. Provider and SMS charges can still apply. |
+| Model and cost | The default is gpt-6.3-astra. VOICE.md lists the full-model preference order and pinning behavior. Each conversational turn uses the API. Reading evidence, project answers and cited public searches can cost extra. |
 | Replies | The app strips the repeated sender prefix and unsubscribe footer, including on timeout. It also removes routine project tags. Enrollment and opt-out processing stay in place. Twilio may independently generate service messages. |
 | Wake-ups | ALARM reports the last attempt for the saved schedule, including missed queue deadlines, failed requests and available Twilio status. A completed call does not establish that a person woke up. |
 
 ## Remaining limits
 
 - The handoff between mail, alarms, general chat and project memory still has boundaries. Mail content stays out of long-term project notes and paid alarm tools. Mail references expire after 15 minutes. Free-form wording can still be ambiguous.
-- The search uses provider indexes. The page size is five in total. Scanning every body, reading attachments and searching inside images are outside this flow. Email questions use the selected message, which may only have a short text preview.
+- The search uses provider indexes. The page size is five in total. Scanning every body, reading attachments and searching inside images are outside this flow. The agent can compare up to five excerpts per page. A separate web request can use public keywords from owner texts to look up a business address. It requires a completed search and an HTTPS citation. Citations do not establish that a particular branch is the correct one.
 - The SMS webhook checks the signature, owner and enrollment. Sync stores the delivery key before background processing. A crash after acknowledgment or an outgoing Twilio failure can leave the user without a reply. Blindly replaying the request could duplicate an action. Background replies use a bounded queue and depend on Sync availability.
 - A delayed wake job more than one minute late is skipped. Later attempts remain independent. Saved schedule receipts prove storage only. A replaced schedule no longer holds the previous call ID. Historical investigation requires Twilio call logs and Vercel worker logs for the specific Tampa time.
 - For production diagnosis, correlate the inbound Twilio message time with the SMS function and the outbound message status. Check the project model permission if the API rejects the request. Keep tokens, message bodies, phone numbers and email content out of logs.

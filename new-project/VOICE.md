@@ -145,18 +145,28 @@ a reply via the approved service. It checks enrollment again before sending.
 Long responses can be billed as multiple SMS segments. Group chats,
 scheduled texts and automatic call summaries are unsupported.
 
-SMS and private chat follow-ups default to gpt-5.4 through OpenAI Responses with
-storage disabled. OPENAI_TEXT_MODEL overrides this for the deployment. Choose
-a model the project can use with Responses, structured output, tools and any
-required image inputs. There is no automatic downgrade. Text #model to check
-the configured name. This command does not test model availability.
+Ordinary owner texts go through a contextual OpenAI Responses request with
+storage disabled. The default model is gpt-6.3-astra. If the API explicitly
+reports that model missing or denied, SMS tries gpt-6.2-astra, gpt-6-astra,
+gpt-5.5 and gpt-5.4 in order. The first fallback in a conversation is disclosed.
+An explicit OPENAI_TEXT_MODEL pins the deployment. Pinned requests, timeouts,
+quota errors and credential failures do not trigger model substitution.
+Ask which model is answering for the API response model. The optional #model
+diagnostic only shows the configured preference. Project permissions and model
+support for structured output, images and web search can vary.
+
+The agent can ask a follow-up and resume a request from the answer.
+Calendar and wake-up handlers receive only owner-written details for actions.
+Phone enrollment, carrier controls, diagnostics and explicit shortcuts stay
+outside the planner. Photos go to the project's image handler. This uses the
+deployment's API credentials and project, separate from ChatGPT history.
 
 Normal replies have no brand prefix, project tag or unsubscribe footer.
 The one-time enrollment notice and Twilio opt-out handling are separate.
 By default SMS context is separate from call history. Up to 20 exchanges fit in an
 encrypted Sync document, depending on message length. It expires after 24 hours
-of inactivity. Text FORGET
-to clear the context without changing the schedule. Providers can retain operational
+of inactivity. Account and cross-tool context expires after 15 minutes of
+inactivity. Text FORGET to clear the context without changing the schedule. Providers can retain operational
 records under their policies.
 
 Text ALARM for the schedule and the last recorded attempt on it. If a call

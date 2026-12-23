@@ -2,7 +2,8 @@ import { inOrder } from './text-memory.js';
 import { createHmac } from 'node:crypto';
 import { projectReply } from './projects.js';
 import { fetchPhoto } from './photo.js';
-import { ModelError, textModel, assistant, answerProject, interpretOffice, summarizeOfficeMail } from './assistant.js';
+import { conversation } from './sms-agent.js';
+import { modelUsage, ModelError, textModel, assistant, answerProject, interpretOffice, summarizeOfficeMail } from './assistant.js';
 import { officeIntent, officeReply, recentMailAccount } from './office.js';
 import { change } from './private.js';
 
@@ -93,7 +94,7 @@ export async function replyToText(fields, config, store, generate, defer) {
     return;
   }
   // Twilio handles its reserved commands and Advanced Opt-Out responses.
-  if (fields.OptOutType || (!keyword && !media) || /^(START|UNSTOP|YES)$/.test(keyword)) return;
+  if (fields.OptOutType || (!keyword && !media) || /^(START|UNSTOP)$/.test(keyword)) return;
   const { data } = await store.get('texts');
   if (!data?.enabled || fields.From !== config.owner || data.owner !== fields.From ||
       (fields.MessagingServiceSid && data.service !== fields.MessagingServiceSid)) return;
@@ -108,43 +109,67 @@ export async function replyToText(fields, config, store, generate, defer) {
     return 'Ask a question, search mail, or set a wake-up. For example, “Find emails about my flight” or “Wake me at 6 AM.”';
   }
   if (keyword === '#MODEL') return 'Configured text model: ' + textModel() +
-    '. Direct commands such as mail search can run without a model call.';
+    '. Ask which model answered to check the live API.';
   if (keyword === 'PING') return 'Two-way texting works.';
   const enrolled = async () => {
     const current = (await store.get('texts')).data;
     return current?.enabled && current.at === data.at && current.service === data.service &&
       current.owner === config.owner;
   };
-  async function processText() {
-    let answer;
+  const processText = () => modelUsage.run({}, async () => {
+    let answer, dialog, route;
+    const text = (fields.Body || '').trim().slice(0, 1600);
+    const forget = /^#?forget$/i.test(text);
     try {
-      const text = (fields.Body || '').trim().slice(0, 1600);
-      const office = !media && officeIntent(text);
-      const recentAccount = !media && !office ? await recentMailAccount(text, store, data.at) : undefined;
-      if (media > 1) answer = 'Send one photo at a time.';
-      else if (office || recentAccount) {
-        if (await enrolled()) {
-          answer = await officeReply(text, config, store, data.at, enrolled, digest, interpretOffice, summarizeOfficeMail,
-            Date.now(), recentAccount);
+      // Explicit controls retain their exact semantics. Everything conversational
+      // reaches the same context-aware planner before any legacy intent matcher.
+      if (forget || media || /^#/.test(text)) {
+        await change(store, 'agent_dialog', () => ({}), 900);
+      } else if (!generate && !/^CONFIRM(?:\s+[0-9a-f]{6})?$/i.test(text)) {
+        try {
+          dialog = await conversation(text, { config, store, enrollment:data.at, enrolled });
+          route = await dialog.run();
+        } catch (error) {
+          // Keep deterministic operations available during a model outage.
+          if (!officeIntent(text) && !/\b(?:wake|alarm|call me|stop mornings|remember)\b/i.test(text)) throw error;
         }
+      }
+      if (!await enrolled()) return;
+      const action = route?.action;
+      const request = route?.resumed || text;
+      const legacy = !route || action === 'other';
+      const office = !media && (action === 'office' || action === 'status' || (legacy && officeIntent(text)));
+      const recentAccount = legacy && !media && !office ? await recentMailAccount(text, store, data.at) : undefined;
+      if (route && 'reply' in route) answer = route.reply;
+      else if (media > 1) answer = 'Send one photo at a time.';
+      else if (office || recentAccount) {
+        answer = await officeReply(action === 'status' ? 'Can you access my Gmail?' : request,
+          config, store, data.at, enrolled, digest, interpretOffice, summarizeOfficeMail, Date.now(), recentAccount);
         if (answer === undefined) return;
-      } else if (media || !/^CONFIRM(?:\s+[0-9a-f]{6})?$/i.test(text)) {
-        answer = await projectReply(text, config, store, data.at, enrolled, answerProject,
+      } else if (action !== 'alarm' && (media || !/^CONFIRM(?:\s+[0-9a-f]{6})?$/i.test(text))) {
+        answer = await projectReply(text, config, store, data.at, enrolled,
+          (prompt, context, image) => answerProject(prompt, { ...context, recentConversation:route?.turns }, image),
           media ? () => fetchPhoto(config, fields) : null);
       }
       if (answer === undefined && !media && await enrolled()) {
-        answer = await assistant(text, config, store, data.at, enrolled, generate);
+        answer = await assistant(request, config, store, data.at, enrolled, generate);
       }
     } catch (error) {
       answer = error instanceof ModelError ? error.message : media ? 'I could not analyze this image. Try a single JPEG or PNG under 5 MB.' :
         'I could not complete that request. If you asked me to change something, check its current status before retrying.';
     }
     if (answer && await enrolled()) {
-      // Keep even model-generated replies free of legacy wrappers.
-      const plain = answer.trim().replace(/^AEGIS:\s*/i, '').replace(/\s*Reply STOP to unsubscribe[.!]?$/i, '').trim();
-      return plain || 'I couldn’t get a usable answer. Try that again.';
+      const plain = answer.trim().replace(/^AEGIS:\s*/i, '').replace(/\s*Reply STOP to unsubscribe[.!?]?$/i, '').trim();
+      let reply = plain || 'I couldn’t get a usable answer. Try that again.';
+      if (dialog) {
+        try { await dialog.remember(reply); }
+        catch { reply += ' I couldn’t save this exchange for follow-ups.'; }
+      }
+      const { fallback, actual } = modelUsage.getStore();
+      if (fallback && actual && fallback !== dialog?.previousFallback) reply += '\nUsing ' + actual + ' because ' + textModel() + ' is unavailable.';
+      return reply;
     }
-  }
+  });
   if (!defer) return processText();
   // Return empty TwiML promptly. The model may take longer than Twilio's webhook timeout.
   async function send(body) {

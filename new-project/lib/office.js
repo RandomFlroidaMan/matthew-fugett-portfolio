@@ -17,7 +17,7 @@ const referenceTTL = 15 * 60;
 const clean = (value, max) => String(value || '').replace(/[\p{Cc}\p{Cf}]/gu, ' ').replace(/\s+/g, ' ').trim().slice(0, max);
 const calendarAPI = 'https://www.googleapis.com/calendar/v3/calendars/primary/events';
 const graph = 'https://graph.microsoft.com/v1.0/me';
-const secretTopic = /\b(?:verification code|one[- ]time (?:code|password)|security code|reset (?:your )?password|sign[- ]in (?:code|link)|passcode|authenticate|magic link)\b/i;
+export const secretTopic = /\b(?:verification code|one[- ]time (?:code|password)|security code|reset (?:your )?password|sign[- ]in (?:code|link)|passcode|authenticate|magic link)\b/i;
 
 function validatedSettings(body) {
   const { mail, calendar, zone, minutes } = body;
@@ -269,7 +269,7 @@ function officeError(error) {
   return 'I couldn’t verify the request. Check the account before repeating any changes.';
 }
 
-const safeRow = row => ({
+export const safeRow = row => ({
   id: row.id, subject: secretTopic.test(row.subject) ? 'Security code email — open in your mail app' : guarded(row.subject).slice(0,90),
   from: guarded(row.from).slice(0,70), unread: row.unread
 });
@@ -287,9 +287,12 @@ export async function officeReply(text, config, store, enrollment, enrolled, dig
     const number = Number(selection) || ['first', 'second', 'third', 'fourth', 'fifth'].indexOf(selection) + 1;
     const { data } = await store.get('office_inbox');
     const row = number && data?.rows?.[number - 1];
+    // A synthesized answer may have consulted several messages without ever
+    // displaying their numbers. Never apply a write to a hidden result.
+    if (data?.listed === false) return 'Which message do you want to change? I can list the matching emails first.';
     if (!row || (row.name || data.name) !== 'gmail' || data.enrollment !== enrollment ||
         now - data.at >= referenceTTL * 1000 || !settings.mail.includes('gmail')) {
-      return trash ? 'List your Gmail inbox, then text #trash followed by the message number.' : filingHint;
+      return trash ? 'List your Gmail inbox first so I can tell which message you want to trash.' : filingHint;
     }
     const stillAllowed = async () => await enrolled() &&
       (await officeSettings({ action: 'office-read' }, store)).mail.includes('gmail');
@@ -410,11 +413,10 @@ export async function officeReply(text, config, store, enrollment, enrolled, dig
         const answer = await readSelected(row.name, row.link, row, spec.folder, undefined, spec);
         if (answer) lines.push(answer);
       } catch (error) { lines.push('I found a match but couldn’t open it. ' + officeError(error)); }
-    } else if (rows.length) {
-      lines.push(spec.address ? 'Which one? Say “read 1” to check its address.' :
-        rows.length === 1 ? 'Say “read it” for details.' : 'Say “read 1” to open a match.');
+    } else if (spec.address && rows.length) {
+      lines.push('Which one should I check for the address?');
     }
-    if (Object.keys(next).length) lines.push('Say “more” for the next page.');
+    if (Object.keys(next).length) lines.push('There are more matches.');
     return lines.join('\n');
   }
   if (request || more) return lookup(request, more);
@@ -426,7 +428,7 @@ export async function officeReply(text, config, store, enrollment, enrolled, dig
   if (refine?.filter) return 'Which email search should I narrow down?';
   if (followUp && fresh && previous.rows?.length) {
     const index = previous.selected ?? (previous.rows.length === 1 ? 0 : undefined);
-    if (index == null) return 'Which email? Say “read” and a number from 1 to ' + previous.rows.length + '.';
+    if (index == null) return 'Which email did you mean?';
     const row = previous.rows[index];
     const name = row.name || previous.name;
     if (!settings.mail.includes(name)) return 'That mailbox is no longer enabled for texts.';
@@ -458,7 +460,7 @@ export async function officeReply(text, config, store, enrollment, enrolled, dig
         return 'I can read your ' + names[name] + ' inbox.' + (filing ? ' Filing is enabled.' : '');
       } catch (error) { return names[name] + ' access could not be verified. ' + officeError(error); }
     }));
-    return results.join('\n') + '\nText #inbox to list recent messages.';
+    return results.join('\n');
   }
   if (/^#calendar\s+settings[.!?]?$/i.test(text)) {
     return names[settings.calendar] + ' · ' + settings.zone + ' · ' + settings.minutes +
@@ -496,7 +498,7 @@ export async function officeReply(text, config, store, enrollment, enrolled, dig
     plan = { action: 'agenda', start: today + 'T00:00', end: new Date(Date.parse(today) + day).toISOString().slice(0, 10) + 'T00:00' };
   } else {
     try { plan = await parse(text, settings, now); }
-    catch (error) { if (error instanceof ModelError) return error.message; return 'I could not interpret that request. Try #inbox, #calendar, or #contact followed by a name.'; }
+    catch (error) { if (error instanceof ModelError) return error.message; return 'Do you mean your inbox, calendar or contacts?'; }
   }
   if (!await enrolled()) return;
   try {
@@ -511,14 +513,13 @@ export async function officeReply(text, config, store, enrollment, enrolled, dig
       await topic(name || 'gmail');
       if (!settings.mail.includes(name)) return 'Enable ' + (names[name] || 'an inbox') + ' for texting under Calendar, contacts & inbox texts in the AEGIS dashboard.';
       const folder = plan.folder || 'inbox';
-      const { link, messages, trash: canTrash, filing, folderName } = await smsInbox(config, store, name,
+      const { link, messages, trash: canTrash, folderName } = await smsInbox(config, store, name,
         { query: clean(plan.query, 100), unread: plan.unread === true, folder });
       const rows = await saveList(name, folder, link, messages.slice(0, 5));
       const label = folder === 'inbox' ? names[name] + ' inbox' : names[name] + ' · ' + folderName;
       return rows.length ? label + '\n' + rows.map((row, i) => (i + 1) + '. ' +
         (row.unread ? 'Unread · ' : '') + (row.subject || '(No subject)') + ' · ' + row.from).join('\n') +
-        '\nText #read 1 for a summary.' + (filing ? ' To file, text move 1 to Check First.' : '') +
-        (canTrash ? ' #trash 1 moves that email to Trash. Gmail deletes it after 30 days.' : '') :
+        (canTrash && text.startsWith('#') ? '\n#trash 1 moves that email to Trash. Gmail deletes it after 30 days.' : '') :
         'No matching messages in ' + label + '.';
     }
     if (plan.action === 'read') {
@@ -526,7 +527,7 @@ export async function officeReply(text, config, store, enrollment, enrolled, dig
       const row = data?.rows?.[plan.number - 1];
       const name = row?.name || data?.name;
       if (!row || data.enrollment !== enrollment || now - data.at >= referenceTTL * 1000 || !settings.mail.includes(name)) {
-        return 'List the inbox first, then text #read followed by the message number.';
+        return 'List the inbox first so I can tell which message you mean.';
       }
       await topic(name);
       const answer = await readSelected(name, row.link || data.link, row, data.folder, undefined,
@@ -536,7 +537,7 @@ export async function officeReply(text, config, store, enrollment, enrolled, dig
       return answer;
     }
     if (!['contact', 'agenda', 'create'].includes(plan.action)) return guarded(plan.reply) ||
-      'Text #inbox, #read 1, #calendar, or #contact followed by a name.';
+      'What would you like me to check in your inbox, calendar or contacts?';
     const calendar = calendars.includes(plan.account) ? plan.account : settings.calendar;
 
     // Planning uses only the owner's current SMS. Results from contacts,
