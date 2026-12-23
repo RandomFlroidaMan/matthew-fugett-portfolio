@@ -1,6 +1,6 @@
 import { answerMailTurn, planTurn, publicLookup, modelUsage } from './assistant.js';
 import { connection, gmailEvidence, MailError, smsInbox, smsSearch } from './mail.js';
-import { searchRequest, searchTerms } from './mail-search.js';
+import { gmailViewName, requestedView, searchRequest, searchTerms } from './mail-search.js';
 import { officeSettings, safeRow, secretTopic } from './office.js';
 import { change } from './private.js';
 import { smsScope } from './projects.js';
@@ -54,28 +54,36 @@ async function lookup(plan, text, previous, ownerTexts, { config, store, enrollm
   const permitted = async () => await enrolled() &&
     (await officeSettings({ action: 'office-read' }, store)).mail.includes('gmail') && (!mailbox || await sameMailbox(store, mailbox));
   if (!await permitted()) return 'Gmail access by text is off. Enable it in the dashboard under Calendar, contacts & inbox texts.';
-  const next = plan.action === 'next', reuse = plan.action === 'answer';
-  const prior = next || reuse ? previous : undefined;
+  const requested = requestedView(text, plan.gmailView);
+  const next = plan.action === 'next';
+  const prior = next || plan.action === 'answer' ? previous : undefined;
   const last = prior?.search;
-  const cursor = next && prior?.next?.gmail;
+  const gmailView = requested || last?.gmailView || 'primary';
+  const changed = !!prior && !!requested && requested !== last?.gmailView;
+  const reuse = plan.action === 'answer' && !changed;
+  // A continuation token is only valid for the exact original Gmail query.
+  const cursor = next && !changed && prior?.next?.gmail;
   const literal = searchRequest(text);
   if (literal?.account === 'microsoft') return 'Microsoft mail is paused. Should I check Gmail instead?';
-  const folder = prior?.folder || (plan.inboxOnly || plan.action === 'inbox' ? 'inbox' : literal?.folder || 'all');
-  const query = cursor ? last?.query : plan.query.trim() || last?.query || literal?.query;
+  const folder = reuse ? prior?.folder : gmailView === 'all' ? 'all' : 'inbox';
+  const query = cursor || changed ? last?.query : plan.query.trim() || last?.query || literal?.query;
+  const browse = !query && (plan.action === 'inbox' || last?.browse || changed);
+  const viewName = gmailViewName(gmailView);
   const goal = plan.question || last?.question || '';
   const address = plan.address || !!last?.address || !!literal?.address;
-  const spec = { query, terms: query && searchTerms(query), address, question: goal, folder,
+  const spec = { gmailView, browse, query, terms: query && searchTerms(query), address, question: goal, folder,
     unread: last?.unread ?? (plan.unread || !!literal?.unread), account: 'gmail' };
-  const seen = [...(prior?.seen || []), ...(prior?.rows || []).map(r => r.id)].slice(-24);
+  const seen = changed ? [] : [...(prior?.seen || []), ...(prior?.rows || []).map(r => r.id)].slice(-24);
   let rows, missing = 0, more;
   if (reuse) {
     if (!prior?.rows?.length) return 'Which email should I look for?';
     rows = prior.rows.map(row => ({ ...row, name: row.name || prior.name, link: row.link || prior.link }));
     more = prior.next?.gmail;
   } else {
-    if (!spec.terms && plan.action !== 'inbox') return 'What sender or topic should I look for?';
+    if (!spec.terms && !browse) return 'What sender or topic should I look for?';
+    if (next && browse && prior && !changed && !cursor) return 'That was the last page in ' + viewName + '.';
     await change(store, 'office_inbox', () => ({}), ttl);
-    const page = plan.action === 'inbox' ? await smsInbox(config, store, 'gmail', { unread: spec.unread }) :
+    const page = browse ? await smsInbox(config, store, 'gmail', spec, cursor || undefined) :
       await smsSearch(config, store, 'gmail', spec, 5, cursor || undefined);
     if (prior?.rows?.some(r => (r.link || prior.link) !== page.link)) return 'Your mailbox changed. What should I look for in this account?';
     rows = page.messages.filter(r => !seen.includes(r.id)).map(r => ({ ...safeRow(r), name:'gmail', link:page.link }));
@@ -94,9 +102,9 @@ async function lookup(plan, text, previous, ownerTexts, { config, store, enrollm
   await change(store, 'office_mail_topic', () => ({ name:'gmail', enrollment, at }), ttl);
   const finish = outcome => fallback({ ...plan, address }, ownerTexts, outcome + (more ? ' There are more matches to check.' : ''), permitted);
   if (!rows.length) return finish(missing ? 'Gmail found matches but I couldn’t open their headers.' :
-    next ? 'I found no new matches on this Gmail page.' : 'I found no matches for that search in Gmail.');
+    (next && !changed ? 'I found no new matches in ' : 'I found no matches in ') + viewName + '.');
   if (listOnly) {
-    return 'Gmail\n' + rows.map((r,i) => (i+1) + '. ' + r.subject + ' · ' + r.from).join('\n') +
+    return 'Gmail · ' + viewName + '\n' + rows.map((r,i) => (i+1) + '. ' + r.subject + ' · ' + r.from).join('\n') +
       (more ? '\nThere are more matches.' : '') + (missing ? '\nSome headers were unavailable.' : '');
   }
   if (selected != null && !rows[selected]) return 'Which message did you mean?';
@@ -147,7 +155,7 @@ export async function conversation(text, env) {
   const waiting = turns.length ? data.pending || 0 : 0;
   const history = { turns, pendingClarification:!!waiting, earlierConversation:scope.prior.slice(-12), project:scope.tag, gmailEnabled:enabled, tampaTime:new Date().toLocaleString('en-US', {timeZone:'America/New_York'}),
     matches: previous && { query: previous.search?.query, goal:previous.search?.question, address:previous.search?.address,
-      hasMore: !!previous.next?.gmail, selected:previous.selected == null ? undefined : previous.selected + 1,
+      gmailView:previous.search?.gmailView, hasMore: !!previous.next?.gmail, selected:previous.selected == null ? undefined : previous.selected + 1,
       subjects:previous.rows.map(r => r.subject) } };
   async function remember(reply) {
     if (!await enrolled()) return;

@@ -3,7 +3,7 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { change, matches, privateSettings, seal, storage, unseal } from './private.js';
-import { providerQuery } from './mail-search.js';
+import { gmailCategory, providerQuery } from './mail-search.js';
 import { rawBody } from './voice.js';
 import { senderAddress, shouldArchive, triageGroup, triageHeaders, triageQueries } from './mail-triage.js';
 
@@ -600,7 +600,8 @@ export async function smsSearch(config, store, name, spec, limit, cursor) {
     if (provider.google) {
       let found;
       try {
-        found = await messageIds(access, folder === 'all' ? 'all' : 'INBOX', query, cursor?.token, limit);
+        const filter = [gmailCategory(spec.gmailView), query].filter(Boolean).join(' ');
+        found = await messageIds(access, folder === 'all' ? 'all' : 'INBOX', filter, cursor?.token, limit);
       } catch (error) {
         if (!(error instanceof IncompleteRead)) throw error;
         const stage = broad ? 'No exact matches. The broader search' : 'The search';
@@ -641,9 +642,11 @@ export async function smsSearch(config, store, name, spec, limit, cursor) {
   return result;
 }
 
-export async function smsInbox(config, store, name, { query = '', unread = false, folder = 'inbox' }) {
+export async function smsInbox(config, store, name, { query = '', unread = false, folder = 'inbox', gmailView = 'primary' }, cursor) {
   const { provider, access, link, filing, trash } = await officeConnection(config, store, name);
-  if (folder !== 'inbox' && (!provider.google || !filing || !folders.has(folder))) {
+  if (cursor && cursor.link !== link) throw new MailError('The mailbox changed. Start a new search.');
+  const custom = folder !== 'inbox' && !(provider.google && folder === 'all');
+  if (custom && (!provider.google || !filing || !folders.has(folder))) {
     throw new MailError('Connect Gmail with filing enabled to browse that folder.');
   }
   if (!provider.google) {
@@ -660,15 +663,15 @@ export async function smsInbox(config, store, name, { query = '', unread = false
       id: msg.id, from: msg.from?.emailAddress?.address, subject: msg.subject, unread: !msg.isRead
     })) };
   }
-  const search = [unread && 'is:unread', query && '"' + query.replace(/["\\]/g, ' ') + '"'].filter(Boolean).join(' ');
-  const index = folder === 'inbox' ? null : await gmailFolderIndex(access, await gmailFolderSettings(store));
-  const source = index ? index.ids.get(folder) : 'INBOX';
+  const search = [!custom && gmailCategory(gmailView), unread && 'is:unread', query && '"' + query.replace(/["\\]/g, ' ') + '"'].filter(Boolean).join(' ');
+  const index = custom ? await gmailFolderIndex(access, await gmailFolderSettings(store)) : null;
+  const source = index ? index.ids.get(folder) : folder === 'all' ? 'all' : 'INBOX';
   const folderName = index?.names[folder];
   if (!source) return { link, messages: [], filing, trash, folderName };
-  const { ids } = await messageIds(access, source, search, undefined, 5);
+  const { ids, next } = await messageIds(access, source, search, cursor?.token, 5);
   const messages = await Promise.all(ids.map(async id => gmailRow(await read(gmail + '/messages/' + encodeURIComponent(id) +
     '?format=metadata&metadataHeaders=Subject&metadataHeaders=From&fields=id,labelIds,payload(headers)', access))));
-  return { link, messages, filing, trash, folderName };
+  return { link, messages, filing, trash, folderName, next:next ? { link, token:next } : undefined };
 }
 
 export async function verifySmsMail(config, store, name) {

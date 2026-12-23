@@ -47,7 +47,9 @@ With filing enabled, open a result in All mail or search to add a label or move 
 
 Previously selected Microsoft 365 mail is paused for texts. To resume, explicitly select Microsoft 365 in Calendar, contacts & inbox texts and save. Gmail keeps its existing permission. Ask “Read my latest Gmail” or “Read my latest Microsoft 365 email” for a summary. AEGIS preserves the message’s read status. It skips summaries for recognized security messages.
 
-Ask naturally. “Find emails about my flight” searches Gmail when enabled for texts. “Search my inbox for insurance” limits the folder. All-mail searches include archived and sent messages and exclude spam, drafts and Trash. Microsoft mail remains paused until explicitly re-enabled.
+Gmail texts default to Primary in the inbox, including recent mail, unread mail and topic searches. AEGIS uses Gmail’s category filter and does not move or reclassify messages. A follow-up stays in the same view unless you ask to change it. A new routine check starts in Primary again.
+
+Ask naturally. “Check Promotions” selects that tab. “Check all inbox tabs” includes other categories but stays in the inbox. “Search all mail for my flight” also includes archived and sent messages and excludes spam, drafts and Trash. The dashboard’s inbox, filing labels and cleanup tools still cover their original scopes. Microsoft mail remains paused until explicitly re-enabled.
 
 AEGIS can keep the original question across clarifications and corrections. It can open up to five candidates on a page, compare up to 10,000 characters per email and look for additional results if you reject the first matches. It does not open attachments. The encrypted conversation that includes mail expires after 15 minutes of inactivity. FORGET clears current references and recent SMS context.
 
