@@ -84,47 +84,4 @@ export function setupProjects(api, task, history, transcript) {
     $('noteResult').textContent = 'Review this draft for #' + current + ' before saving. Notes stay separate if the chat is deleted.';
     $('projectNotes').scrollIntoView({ block: 'center' });
   });
-
-  const boxes = ['Sun','Mon','Tue','Wed','Thu','Fri','Sat'].map(day => {
-    const label = document.createElement('label');
-    const box = document.createElement('input');
-    box.type = 'checkbox';
-    label.append(box, day);
-    $('workdays').append(label);
-    return box;
-  });
-  function resetPreview() {
-    $('traffic').textContent = '';
-    $('directions').hidden = true;
-    $('directions').removeAttribute('href');
-  }
-  async function readRoute() {
-    const { configured, route } = await api('commute-read');
-    $('routeBadge').textContent = !configured ? 'Setup needed' : route ? 'On' : 'Off';
-    $('routeStatus').textContent = !configured ? 'Add GOOGLE_ROUTES_API_KEY in Vercel Production and redeploy. Enable the Routes API in Google Cloud first.' :
-      route ? 'Traffic brief enabled · Tampa time' : 'No saved commute yet.';
-    $('routeBody').hidden = !configured && !route;
-    $('origin').value = route?.origin || '';
-    $('destination').value = route?.destination || '';
-    $('buffer').value = route?.buffer ?? 10;
-    $('arrival').value = route?.arrival || '07:00';
-    boxes.forEach((box,i) => { box.checked = (route?.days ?? [1,2,3,4,5]).includes(i); });
-    resetPreview();
-  }
-  $('commute').ontoggle = task(async () => { if ($('commute').open) await readRoute(); });
-  $('routeBody').oninput = resetPreview;
-  const route = () => ({
-    origin: $('origin').value, destination: $('destination').value, arrival: $('arrival').value,
-    buffer: $('buffer').valueAsNumber, days: boxes.flatMap((box,i) => box.checked ? [i] : [])
-  });
-  $('previewRoute').onclick = task(async () => {
-    resetPreview();
-    const data = await api('commute-preview', route());
-    $('traffic').textContent = 'Google Maps · ' + data.message + ' ' + data.options.map((option,i) =>
-      (option.via || 'Route ' + (i+1)) + ' (' + Math.ceil(option.seconds / 60) + ' min)').join(' · ');
-    $('directions').href = data.url;
-    $('directions').hidden = false;
-  });
-  $('saveRoute').onclick = task(async () => { await api('commute-save', route()); await readRoute(); });
-  $('clearRoute').onclick = task(async () => { await api('commute-clear'); await readRoute(); });
 }

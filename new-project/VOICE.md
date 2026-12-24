@@ -240,16 +240,36 @@ Twilio may retain media. Colors can be unreliable under artificial light.
 
 ## Optional Google Routes commute
 
-Enable Routes API on a billed Google Cloud project. Restrict a server key
-to Routes API, set quotas, save GOOGLE_ROUTES_API_KEY as a Vercel Production
-secret and redeploy. Enable using Morning commute in /chats/. Enter both
-addresses there and review the preview before saving. The preview and each
-eligible first wake-up attempt use a billable Google traffic lookup. A saved
-commute does not schedule calls. Existing queued jobs use the deployment
-that scheduled them. Create future schedules after deploying the key.
+1. In a billed Google Cloud project, enable Routes API. Create a server key restricted
+   to Routes API, set usage quotas and save it as the Vercel Production secret
+   `GOOGLE_ROUTES_API_KEY`. Redeploy the aegis branch. Gmail sign-in is separate.
+2. Unlock `/chats/#commute`. Enter start and work addresses, arrival time, buffer,
+   time to get ready and workdays. New profiles suggest 7 AM Tampa, a 10-minute
+   buffer, 60 minutes to get ready and Monday through Friday. Adjust as needed.
+3. Choose **Plan next workday** for a forecast or **Leave now** for a current ETA.
+   Review the trip and select **Enable & save**. The page can open Google Maps
+   directions without a server key. Maps recalculates and chooses the route on open.
+4. To allow earlier calls, check **Wake me earlier for traffic** before saving,
+   then schedule the wake-up. Saving a route alone does not schedule or rewrite
+   alarms. Existing queued jobs use the deployment that scheduled them.
+   Keep a separate alarm. Traffic and call delivery are estimates.
 
-The fastest current duration is rounded up and subtracted with the buffer
-from the Tampa arrival time. It is an estimate at lookup time. The dashboard
-link opens directions and Google Maps recalculates. No phone automation.
-A bounded lookup can fail without blocking the alarm. The spoken estimate
-uses Twilio speech to avoid putting personalized details in cached audio.
+Each preview, traffic text, workday pre-check and first eligible morning call
+uses up to two billable Google Routes requests. AEGIS compares driving options
+at the planned departure and can refine the estimate once near an earlier
+leave time. Without a scheduled wake-up it works back from the arrival goal.
+Ask “When should I leave for work?” or “What if I need to arrive by 8:30 AM?”
+Text estimates use the saved starting point. Optional SMS Maps links share
+the work destination and let Maps use the phone as the starting point.
+
+For an enabled workday, the signed queue job with attempt -1 checks about
+65 minutes before wake-up, or shortly after scheduling for shorter lead times
+over three minutes. It cannot dial. The worker can move that morning up to
+one hour earlier, keeping the same Tampa date. For a 5 AM alarm, a 7 AM goal,
+10 minutes of buffer and a 63-minute drive, it targets a 4:47 AM wake-up and
+5:47 AM departure. The alarm cannot move later. The original jobs stay active
+until all six replacements are queued and the saved start is updated. Old
+jobs then fail the active schedule check. Turning off traffic or erasing the
+route prevents future checks and leaves already adjusted alarms in place.
+The first call can give a fresh estimate via Twilio speech. A failed lookup
+does not block dialing or enable recording.

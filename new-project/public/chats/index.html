@@ -97,24 +97,53 @@
     <section class="feature">
       <details id="commute">
         <summary>Morning commute <span id="routeBadge">Set up</span></summary>
-        <p>Get a leave-by estimate on your first wake-up call before your arrival time. This does not set an alarm.</p>
-        <div class="status" id="routeStatus" role="status"></div>
+        <p>Compare drives to work and hear when to leave on the first scheduled wake-up call. Saving a commute doesn’t schedule a call.</p>
+        <div id="routeStatus" role="status" class="status">Checking setup…</div>
+        <div id="routeSetup" hidden>
+          <ol>
+            <li>Select your AEGIS project in Google Cloud. With billing enabled, <a href="https://console.cloud.google.com/apis/library/routes.googleapis.com" target="_blank" rel="noreferrer">enable Routes API</a>.</li>
+            <li><a href="https://console.cloud.google.com/apis/credentials" target="_blank" rel="noreferrer">Create an API key</a> and restrict it to Routes API. Set a usage quota.</li>
+            <li>In <a href="https://vercel.com/crit-match-gaming/matthew-fugett-portfolio-new-project/settings/environments/production" target="_blank" rel="noreferrer">Vercel Production</a>, open Environment Variables. Add a <strong>Secret</strong> named <code>GOOGLE_ROUTES_API_KEY</code>. Paste the Google key into Value, save, then redeploy and refresh this page.</li>
+          </ol>
+          <small>Keep the key in Vercel. You can open a drive in Google Maps below while you set up traffic estimates.</small>
+        </div>
         <div id="routeBody" hidden>
-          <label for="origin">Leave from</label><input id="origin" maxlength="240" autocomplete="off">
-          <label for="destination">Work address</label><input id="destination" maxlength="240" autocomplete="off">
-          <div class="row">
-            <div><label for="arrival">Arrive by · Tampa</label><input id="arrival" type="time"></div>
-            <div><label for="buffer">Buffer in minutes</label><input id="buffer" type="number" min="0" max="180"></div>
+          <div class="routePlaces">
+            <label for="origin">Leave from</label><input id="origin" maxlength="240" autocomplete="off" placeholder="Street address, city, state">
+            <label for="destination">Work</label><input id="destination" maxlength="240" autocomplete="off" placeholder="Work address, city, state">
           </div>
-          <fieldset id="workdays"><legend>Workdays</legend></fieldset>
-          <small>Preview and enabled workday lookups send both addresses to Google Routes. Google charges may apply. Current traffic can change. Maps chooses its own route when you open directions.</small>
-          <div class="row">
-            <button id="previewRoute">Preview traffic</button>
-            <button class="primary" id="saveRoute">Enable &amp; save</button>
+          <div id="routeSchedule">
+            <div class="routePair">
+              <div><label for="arrival">Arrive by · Tampa</label><input id="arrival" type="time"></div>
+              <div><label for="buffer">Arrival buffer (min)</label><input id="buffer" type="number" min="0" max="180" inputmode="numeric"></div>
+            </div>
+            <label for="readyMinutes">Minutes from wake-up to leaving</label>
+            <input id="readyMinutes" type="number" min="0" max="360" inputmode="numeric">
+            <small>With a scheduled wake-up, AEGIS plans around this time and flags an earlier start if traffic calls for it. Otherwise it works back from arrival.</small>
+            <label class="choice"><input type="checkbox" id="earlyWake"> Wake me earlier for traffic</label>
+            <small>Save before scheduling a new call. About 65 minutes before the call, AEGIS checks traffic and can move that morning’s calls up to an hour earlier. It keeps the original time if the check fails. Keep a backup alarm.</small>
+            <fieldset id="workdays"><legend>Workdays</legend></fieldset>
+          </div>
+          <div class="row routePrefs">
+            <label class="choice"><input type="checkbox" id="avoidTolls"> Avoid tolls</label>
+            <label class="choice"><input type="checkbox" id="avoidHighways"> Avoid highways</label>
+          </div>
+          <div id="routeActions">
+            <label class="choice"><input type="checkbox" id="textLink"> Include a Maps link in commute replies by text</label>
+            <small>Links put your work address in SMS and start from your phone’s location. Estimates always use the saved start.</small>
+            <div class="row">
+              <button class="primary" id="previewRoute">Plan next workday</button>
+              <button id="trafficNow">Leave now</button>
+            </div>
+            <small>Each preview, commute estimate by text, early wake check or first workday call can use up to two billable Google Routes requests with both addresses.</small>
+          </div>
+          <div id="traffic" role="status" hidden></div>
+          <a id="directions" hidden target="_blank" rel="noreferrer">Open in Google Maps ↗</a>
+          <small id="routeCaveat" hidden>Maps recalculates when you open it. Check the route before driving.</small>
+          <div class="row" id="routeSaveRow">
+            <button id="saveRoute" class="primary">Enable &amp; save</button>
             <button id="clearRoute">Turn off &amp; erase</button>
           </div>
-          <p id="traffic" role="status"></p>
-          <a id="directions" hidden target="_blank" rel="noreferrer">Open in Google Maps</a>
         </div>
       </details>
     </section>

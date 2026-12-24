@@ -1,27 +1,12 @@
+import { tampa, zone } from './tampa.js';
 import { createHmac, randomUUID } from 'node:crypto';
-import { morningBrief } from './commute.js';
+import { earlierWake, morningBrief, trafficMornings } from './commute.js';
 import { speak } from './wake-audio.js';
 import twilio from 'twilio';
 import { change, matches } from './private.js';
 
 const minute = 60_000;
 const day = 24 * 60 * minute;
-const zone = new Intl.DateTimeFormat('sv-SE', {
-  timeZone: 'America/New_York', dateStyle: 'short', timeStyle: 'short', hourCycle: 'h23'
-});
-
-// Convert Tampa's calendar time independently for each date, including DST.
-// Use the first occurrence of a repeated hour. Reject nonexistent local times.
-function tampa(dayUTC, time) {
-  const date = new Date(dayUTC).toISOString().slice(0, 10);
-  const local = date + ' ' + time;
-  for (const offset of ['-04:00', '-05:00']) {
-    const instant = Date.parse(date + 'T' + time + ':00' + offset);
-    if (Number.isFinite(instant) && zone.format(instant) === local) return instant;
-  }
-  throw new RangeError('Choose a valid Tampa time.');
-}
-
 export function mornings(time, throughSaturday, now = Date.now(), firstDate) {
   if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(time)) throw new RangeError('Choose a valid time.');
   const date = zone.format(now).slice(0, 10);
@@ -117,6 +102,7 @@ async function schedule(queue, config, kind, alarm, now) {
       delaySeconds, retentionSeconds: Math.min(maxRetention, delaySeconds + 3600)
     };
   }
+  const checks = [];
   const messages = alarm.starts.flatMap(start => {
     const delay = Math.max(0, Math.ceil((start - now) / 1000));
     // Allow at least five minutes of retention after the final retry. For
@@ -124,6 +110,9 @@ async function schedule(queue, config, kind, alarm, now) {
     // halfway through the 13-day horizon, within Vercel's seven-day limit.
     if (delay + (count - 1) * spacing * 60 + 300 > maxRetention) {
       return [message(start, 0, 6.5 * day / 1000)];
+    }
+    if (alarm.trafficStarts?.includes(start)) {
+      checks.push(message(start, -1, Math.max(30, delay - 65 * 60)));
     }
     return Array.from({ length: count }, (_, i) => message(start, i + 1, delay + i * spacing * 60));
   });
@@ -137,6 +126,14 @@ async function schedule(queue, config, kind, alarm, now) {
   } catch (error) {
     throw new SchedulingError(error);
   }
+  // Optional forecasts must never invalidate a successfully queued alarm.
+  await Promise.all(checks.map(async ({ payload, ...options }) => {
+    try { await queue.send('aegis-wake', payload, options); }
+    catch {
+      alarm.trafficStarts = alarm.trafficStarts.filter(ms => ms !== payload.start);
+      console.warn('Traffic check unavailable. Keeping the original wake-up.');
+    }
+  }));
 }
 
 function checkTest(current, now) {
@@ -167,6 +164,13 @@ export async function arm(queue, config, store, kind, starts, now = Date.now(), 
   const { revision, data } = await store.get(kind);
   if (expected && expected.revision !== revision) throw new RangeError('Schedule changed. Review it again.');
   if (kind === 'test' && data?.status !== 'awake') checkTest(data, now);
+  if (kind === 'morning') {
+    // Adding another day by text preserves earlier adjustments on retained dates.
+    const retained = starts.filter(ms => data?.status !== 'off' && data?.advanced?.[ms]);
+    if (retained.length) alarm.advanced = Object.fromEntries(retained.map(ms => [ms, data.advanced[ms]]));
+    const checks = await trafficMornings(store, starts.filter(ms => !retained.includes(ms)), now).catch(() => []);
+    if (checks.length) alarm.trafficStarts = checks;
+  }
   await schedule(queue, config, kind, alarm, now);
   if (stillEnrolled && !await stillEnrolled()) return;
   await store.put(kind, alarm, revision);
@@ -181,6 +185,30 @@ export async function deliver(config, store, job, now = Date.now(), queue) {
   const { data: alarm } = await store.get(kind);
   if (alarm?.id !== id || alarm.status === 'off' || attempt > alarm.count ||
       (start < alarm.start || !alarm.starts.includes(start))) return;
+  if (attempt === -1) {
+    if (kind !== 'morning' || !alarm.trafficStarts?.includes(start) || start <= now + 2 * minute ||
+        (alarm.start === start && alarm.status !== 'scheduled')) return;
+    if (start - now > 65 * minute) throw new Error('Early forecast delivery');
+    const shift = await earlierWake(store, start, now).catch(() => null);
+    if (!shift) return;
+    const { next, revision } = shift;
+    const previous = alarm.starts[alarm.starts.indexOf(start) - 1];
+    if (previous && next < previous + alarm.count * alarm.spacing * minute) return;
+    // All six replacement jobs must exist before the saved time changes.
+    // Until then even partially published jobs cannot pass the starts check.
+    try {
+      await schedule(queue, config, kind, { ...alarm, starts:[next], trafficStarts:[] }, now);
+    } catch { return; }
+    if ((await store.get('commute')).revision !== revision) return;
+    return change(store, kind, current => {
+      if (current?.id !== id || current.status === 'off' || !current.starts.includes(start) ||
+          current.start > start || (current.start === start && current.status !== 'scheduled')) return;
+      return { ...current, starts:current.starts.map(ms => ms === start ? next : ms),
+        start:current.start === start ? next : current.start,
+        trafficStarts:current.trafficStarts.filter(ms => ms !== start),
+        advanced:{ ...current.advanced, [next]:(start - next) / minute } };
+    });
+  }
   if (attempt === 0) {
     if (kind !== 'morning' || start <= now || (alarm.start === start && alarm.status === 'awake')) return;
     if (start - now > 6.5 * day) throw new Error('Early scheduling delivery');
@@ -203,10 +231,12 @@ export async function deliver(config, store, job, now = Date.now(), queue) {
   return requestCall(config, store, kind, claimed);
 }
 
-async function requestCall(config, store, kind, { id, start, attempt }) {
+async function requestCall(config, store, kind, { id, start, attempt, advanced }) {
   const stillCurrent = current => current?.id === id && current.start === start &&
     current.status === 'dialing' && current.attempt === attempt;
-  const brief = kind === 'morning' && attempt === 1 ? await morningBrief(store, Date.now()) : '';
+  const early = advanced?.[start];
+  const reason = early ? 'I moved your call up by ' + early + (early === 1 ? ' minute' : ' minutes') + ' for traffic. ' : '';
+  const brief = kind === 'morning' && attempt === 1 ? reason + await morningBrief(store, Date.now()) : '';
   const twiml = await wakePrompt(config, kind, id, attempt, false, brief);
   const voice = twiml.includes('<Play>') ? 'Marin' : 'Backup voice';
   if (!stillCurrent((await store.get(kind)).data)) return;

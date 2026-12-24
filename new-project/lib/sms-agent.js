@@ -1,4 +1,5 @@
 import { answerMailTurn, planTurn, publicLookup, modelUsage } from './assistant.js';
+import { commuteText } from './commute.js';
 import { connection, gmailEvidence, MailError, smsInbox, smsSearch } from './mail.js';
 import { gmailViewName, requestedView, searchRequest, searchTerms } from './mail-search.js';
 import { officeSettings, safeRow, secretTopic } from './office.js';
@@ -151,7 +152,7 @@ export async function conversation(text, env) {
     recent(data, enrollment, Date.now(), data.privateTurn ? ttl : daySeconds) : [];
   const previous = mailbox && fresh(inbox, enrollment) && (!inbox.scope || inbox.scope === scope.key) &&
     inbox.rows?.every(r => (r.name || inbox.name) === 'gmail' && (r.link || inbox.link) === mailbox) ? inbox : undefined;
-  let pending = 0, privateTurn = true;
+  let pending = 0, privateTurn = true, commuteReply = false;
   const waiting = turns.length ? data.pending || 0 : 0;
   const history = { turns, pendingClarification:!!waiting, earlierConversation:scope.prior.slice(-12), project:scope.tag, gmailEnabled:enabled, tampaTime:new Date().toLocaleString('en-US', {timeZone:'America/New_York'}),
     matches: previous && { query: previous.search?.query, goal:previous.search?.question, address:previous.search?.address,
@@ -159,6 +160,7 @@ export async function conversation(text, env) {
       subjects:previous.rows.map(r => r.subject) } };
   async function remember(reply) {
     if (!await enrolled()) return;
+    if (commuteReply) reply = reply.replace(/https:\/\/www\.google\.com\/maps\/dir\/\?\S+/g, '[directions link]');
     await change(store, key, () => ({ scope:scope.key, enrollment, at:Date.now(), gmail:enabled, mailbox, pending, privateTurn,
       fallback:modelUsage.getStore()?.fallback, turns:append(turns, text, reply) }), privateTurn ? ttl : daySeconds);
   }
@@ -174,6 +176,10 @@ export async function conversation(text, env) {
     const ownerTexts = [...turns.filter(t => t.role === 'user').map(t => t.content), text];
     if (plan.action === 'clarify' || (plan.action === 'chat' && !scope.tag)) {
       return { reply:noLinks(plan.reply).slice(0, 900) || 'Which part would you like me to check?' };
+    }
+    if (plan.action === 'commute') {
+      commuteReply = true;
+      return { reply:await commuteText(plan, store) };
     }
     if (plan.action === 'model') return { reply:'This reply used ' + modelUsage.getStore().actual + ' through the OpenAI API.' };
     if (plan.action === 'web') return { reply:await fallback(plan, ownerTexts, '', enrolled) };

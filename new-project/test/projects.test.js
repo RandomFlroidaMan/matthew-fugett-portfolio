@@ -181,12 +181,13 @@ test('Google routes select the fastest current estimate, speak only on attempt o
   assert.equal(result.options[0].via,'Second');
   assert.match(result.url,/google.com\/maps/);
   const brief=await morningBrief(store,now,'test');
-  assert.match(brief,/36 minutes.*6:14 AM/);
+  assert.match(result.message,/36 minutes.*6:14 AM/);
+  assert.match(brief,/36 minutes.*6:00 AM.*6:36 AM/);
   assert.equal(await morningBrief(store,now+86400000,'test'),'');
   assert.equal(mock.mock.callCount(),2);
-  assert.match(await wakePrompt(config,'morning','test',1,false,brief),/6:14 AM.*Tell me when/);
-  assert.doesNotMatch(await wakePrompt(config,'morning','test',2,false,brief),/6:14 AM/);
-  assert.doesNotMatch(await wakePrompt(config,'test','test',1,false,brief),/6:14 AM/);
+  assert.match(await wakePrompt(config,'morning','test',1,false,brief),/6:00 AM.*Tell me when/);
+  assert.doesNotMatch(await wakePrompt(config,'morning','test',2,false,brief),/6:00 AM/);
+  assert.doesNotMatch(await wakePrompt(config,'test','test',1,false,brief),/6:00 AM/);
   mock.mock.mockImplementation(async()=>{ throw new Error('offline'); });
   assert.equal(await morningBrief(store,now,'test'),'');
   await commute({action:'commute-clear'},store,now,'test');

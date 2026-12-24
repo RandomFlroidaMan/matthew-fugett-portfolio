@@ -51,7 +51,7 @@ async function setup(t) {
         const input = JSON.parse(body.input);
         (flags.plans ||= []).push(input);
         const plan = { action:'other', question:'', query:'', number:0, address:false, publicQuery:'', reply:'',
-          unread:false, gmailView:'default', resume:false, ...flags.plan?.(input) };
+          unread:false, gmailView:'default', tripMode:'plan', tripDate:'', tripArrival:'', resume:false, ...flags.plan?.(input) };
         return Response.json({ object:'response', status:'completed', model:body.model, output:[{ type:'message', role:'assistant',
           content:[{ type:'output_text', text:JSON.stringify(plan) }] }] });
       }
@@ -74,6 +74,10 @@ async function setup(t) {
         content: [{ type: 'output_text', text: flags.answer ?? (input.message === 'Work note' ? 'Work summary.' : 'Personal summary.') }] }] });
     }
     assert.equal(opts.redirect, 'error');
+    if (url.hostname === 'routes.googleapis.com' && flags.routeResponse) {
+      (flags.routeCalls ||= []).push(JSON.parse(opts.body));
+      return Response.json(flags.routeResponse);
+    }
     if (url.hostname === 'sync.twilio.com') {
       if (url.pathname === '/v1/Services') return Response.json({
         services: [{ unique_name: 'default', sid: 'IS' + 'b'.repeat(32) }], meta: { key: 'services' }
@@ -1389,4 +1393,30 @@ test('a planner guess cannot turn a routine inbox check into an all-mail search'
     assert.equal(url.searchParams.get('labelIds'), 'INBOX');
     assert.match(url.searchParams.get('q'), /^category:primary /);
   }
+});
+
+test('signed owner texts about the commute use Google Routes and keep directions out of follow-up context', async t => {
+  const { store, flags, send, calls } = await smsFixture(t);
+  const old = process.env.GOOGLE_ROUTES_API_KEY;
+  process.env.GOOGLE_ROUTES_API_KEY = 'test';
+  t.after(() => {
+    if (old === undefined) delete process.env.GOOGLE_ROUTES_API_KEY;
+    else process.env.GOOGLE_ROUTES_API_KEY = old;
+  });
+  const saved = { origin:'SecretStart', destination:'HiddenOffice', arrival:'07:00', buffer:10,
+    days:[0,1,2,3,4,5,6], textLink:true };
+  await store.put('commute', saved);
+  flags.routeResponse = { routes:[{ duration:'1800s', description:'I-75' }, { duration:'2160s', description:'I-4' }] };
+  flags.plan = () => ({ action:'commute', tripMode:'now' });
+  const reply = await send('How is the drive to work right now?');
+  assert.match(reply, /30 minutes to work via I-75.*I-4.*36 min/);
+  assert.match(reply, /google.com\/maps\/dir\/.*HiddenOffice/);
+  assert.doesNotMatch(reply, /SecretStart/);
+  assert.equal(flags.routeCalls[0].departureTime, undefined);
+  flags.plan = () => ({ action:'commute', tripMode:'plan', tripArrival:'08:30' });
+  assert.match(await send('What if I need to arrive by 8:30 AM?'), /8:30 AM/);
+  assert.match(JSON.stringify(flags.plans[1]), /I-75/);
+  assert.doesNotMatch(JSON.stringify([flags.plans, (await store.get('agent_dialog')).data]), /SecretStart|HiddenOffice/);
+  assert.deepEqual((await store.get('commute')).data, saved);
+  assert.equal(calls.length, 0);
 });

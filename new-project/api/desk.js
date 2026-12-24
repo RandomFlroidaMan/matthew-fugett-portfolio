@@ -13,7 +13,7 @@ import { rawBody } from '../lib/voice.js';
 function summary(alarm) {
   if (!alarm) return null;
   const { starts, status, attempt, start } = alarm;
-  return { starts, status, attempt, start, failureCode: alarm.failureCode ?? null, voice: alarm.voice };
+  return { starts, status, attempt, start, trafficStarts:alarm.trafficStarts, advanced:alarm.advanced, failureCode: alarm.failureCode ?? null, voice: alarm.voice };
 }
 
 export async function manage(body, config, store, queue, now = Date.now()) {

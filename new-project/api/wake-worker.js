@@ -7,7 +7,7 @@ export default queue.handleNodeCallback(async job => {
   const config = privateSettings();
   if (!config) return;
   try {
-    await deliver(config, () => storage(config), job, Date.now(), job?.attempt === 0 ? new QueueClient() : undefined);
+    await deliver(config, () => storage(config), job, Date.now(), job?.attempt === 0 || job?.attempt === -1 ? new QueueClient() : undefined);
   } catch {
     throw new Error('Wake-up delivery unavailable');
   }

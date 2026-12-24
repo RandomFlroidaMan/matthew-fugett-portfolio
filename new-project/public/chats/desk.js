@@ -1,3 +1,4 @@
+import { setupCommute } from './commute.js';
 import { setupProjects } from './projects.js';
 import { setupMail } from './mail.js';
 import { setupOffice } from './office.js';
@@ -73,7 +74,9 @@ function describe(alarm, name) {
   const upcoming = later.length ? ' · Then ' + later.map(date).join(' · ') : '';
   return name + ' · ' + last + (alarm.attempt ? ' · ' + date(alarm.start) + ' · attempt ' + alarm.attempt : '') +
     (next ? ' · Next ' + date(next) + upcoming
-      : ' · No more scheduled calls');
+      : ' · No more scheduled calls') +
+    (alarm.trafficStarts?.some(ms => ms > now) ? ' · Traffic may move workday calls up to an hour earlier.' : '') +
+    (alarm.advanced?.[alarm.start] ? ' · Moved up ' + alarm.advanced[alarm.start] + ' min for traffic.' : '');
 }
 async function refresh() {
   state = await api('status');
@@ -151,6 +154,7 @@ async function history() {
   }
 }
 setupProjects(api, task, history, () => transcript);
+const showCommute = setupCommute(api, task);
 const mail = setupMail(() => key, task);
 setupOffice(() => key, api, task);
 $('login').onsubmit = task(async () => {
@@ -159,7 +163,7 @@ $('login').onsubmit = task(async () => {
   $('login').hidden = true;
   $('secret').value = '';
   $('desk').hidden = $('lock').hidden = false;
-  await Promise.all([mail(), preview(), history()]);
+  await Promise.all([mail(), preview(), history(), location.hash === '#commute' && showCommute()]);
 });
 $('lock').onclick = () => location.reload();
 $('time').onchange = $('series').onchange = task(preview);
