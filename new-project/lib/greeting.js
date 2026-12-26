@@ -1,11 +1,12 @@
+import { handleReminderCalls } from './reminder-voice.js';
 import { waitUntil } from '@vercel/functions';
 import { capture } from './history.js';
 import { storage } from './private.js';
 import { OpenAIRealtimeWS } from 'openai/realtime/ws';
 
-export async function greetCaller(client, callID, history) {
+export async function greetCaller(client, callID, history, owner) {
   const control = new OpenAIRealtimeWS({ callID, options: { handshakeTimeout: 2500 } }, client);
-  let saving = false;
+  let listening = false;
   let timeout;
   const greeting = history?.projectTag
     ? 'Hey, it’s Aegis, your AI assistant. I’m saving this transcript in your ' + history.projectTag + ' project. What’s on your mind?'
@@ -20,11 +21,15 @@ export async function greetCaller(client, callID, history) {
       control.on('response.created', resolve);
       control.on('input_audio_buffer.speech_started', resolve);
       control.socket.once('open', () => {
+        if (owner) {
+          waitUntil(handleReminderCalls(control, owner));
+          listening = true;
+        }
         if (history) {
           waitUntil(capture(control, history, storage(history)).catch(() => {
             console.warn('Transcript unavailable.');
           }));
-          saving = true;
+          listening = true;
         }
         control.send({
           type: 'response.create',
@@ -37,6 +42,6 @@ export async function greetCaller(client, callID, history) {
     });
   } finally {
     clearTimeout(timeout);
-    if (!saving) control.close();
+    if (!listening) control.close();
   }
 }

@@ -1,3 +1,4 @@
+import { reminderClock, smsReminder } from './reminders.js';
 import { answerMailTurn, planTurn, publicLookup, modelUsage } from './assistant.js';
 import { commuteText } from './commute.js';
 import { connection, gmailEvidence, MailError, smsInbox, smsSearch } from './mail.js';
@@ -154,7 +155,7 @@ export async function conversation(text, env) {
     inbox.rows?.every(r => (r.name || inbox.name) === 'gmail' && (r.link || inbox.link) === mailbox) ? inbox : undefined;
   let pending = 0, privateTurn = true, commuteReply = false;
   const waiting = turns.length ? data.pending || 0 : 0;
-  const history = { turns, pendingClarification:!!waiting, earlierConversation:scope.prior.slice(-12), project:scope.tag, gmailEnabled:enabled, tampaTime:new Date().toLocaleString('en-US', {timeZone:'America/New_York'}),
+  const history = { turns, reminderTimes:reminderClock(), pendingClarification:!!waiting, earlierConversation:scope.prior.slice(-12), project:scope.tag, gmailEnabled:enabled, tampaTime:new Date().toLocaleString('en-US', {timeZone:'America/New_York'}),
     matches: previous && { query: previous.search?.query, goal:previous.search?.question, address:previous.search?.address,
       gmailView:previous.search?.gmailView, hasMore: !!previous.next?.gmail, selected:previous.selected == null ? undefined : previous.selected + 1,
       subjects:previous.rows.map(r => r.subject) } };
@@ -192,8 +193,12 @@ export async function conversation(text, env) {
     }
     // Only owner-written details can supply arguments to action handlers.
     // Never include model replies, web content or provider data in a write.
-    const resumed = plan.resume && waiting && ['office','alarm'].includes(plan.action) &&
+    const resumed = plan.resume && waiting && ['office','alarm','reminder'].includes(plan.action) &&
       ownerTexts.length > waiting ? ownerTexts.slice(-waiting - 1).join(' ') : undefined;
+    if (plan.action === 'reminder') {
+      const reminder = smsReminder(plan,resumed || text);
+      return reminder ? { action:'reminder', reminder } : { reply:'Please tell me the reminder and when to call. Nothing changed.' };
+    }
     return { action:plan.action, turns, resumed };
   }
   return { remember, run, previousFallback:turns.length ? data.fallback : undefined };

@@ -33,7 +33,7 @@ export default async function voice(req, res) {
       !config.callers.includes(fields.From)) {
     response.reject({ reason: 'rejected' });
   } else {
-    let save = false, generation;
+    let save = false, generation, owner = false;
     const settings = privateSettings();
     if (settings && fields.From === settings.owner && fields.To === settings.from &&
         fields.AccountSid === settings.sid) {
@@ -55,14 +55,16 @@ export default async function voice(req, res) {
             save = true;
           } else response.say('Continuing without project memory or transcription.');
         } else if (unlocking) save = false;
+        // A skipped or unsuccessful project PIN never grants reminder access.
+        owner = !unlocking || !!generation;
       } catch {
         save = false;
         console.warn('History unavailable. Continuing without saving.');
       }
     }
     const sip = 'sip:' + config.project + '@sip.api.openai.com;transport=tls' +
-      '?X-Aegis=' + ticket(config, fields.CallSid, undefined, save, generation);
-    response.dial({ answerOnBridge: true, timeLimit: save ? 275 : 300, timeout: 20 }).sip(sip);
+      '?X-Aegis=' + ticket(config, fields.CallSid, undefined, save, generation, owner);
+    response.dial({ answerOnBridge: true, timeLimit: save || owner ? 275 : 300, timeout: 20 }).sip(sip);
     response.hangup();
   }
   res.writeHead(200, { 'Content-Type': 'text/xml; charset=utf-8' });

@@ -129,3 +129,7 @@ h2 { margin-right:auto; }
   #commute #workdays label { font-size:.7rem; }
   #routeActions button { flex:1 1 100%; }
 }
+
+#pendingReminders:not(:empty) { margin-top:1rem; }
+#pendingReminders .row { padding:.7rem 0; border-top:1px solid #cedfd9; }
+#pendingReminders p { margin:0; flex:1 1 15rem; overflow-wrap:anywhere; }

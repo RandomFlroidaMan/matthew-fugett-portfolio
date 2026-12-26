@@ -51,7 +51,7 @@ async function setup(t) {
         const input = JSON.parse(body.input);
         (flags.plans ||= []).push(input);
         const plan = { action:'other', question:'', query:'', number:0, address:false, publicQuery:'', reply:'',
-          unread:false, gmailView:'default', tripMode:'plan', tripDate:'', tripArrival:'', resume:false, ...flags.plan?.(input) };
+          unread:false, gmailView:'default', operation:'none', note:'', delayMinutes:0, localTime:'', city:'Tampa', tripMode:'plan', tripDate:'', tripArrival:'', resume:false, ...flags.plan?.(input) };
         return Response.json({ object:'response', status:'completed', model:body.model, output:[{ type:'message', role:'assistant',
           content:[{ type:'output_text', text:JSON.stringify(plan) }] }] });
       }
@@ -72,6 +72,10 @@ async function setup(t) {
       flags.summaryInputs.push(input);
       return Response.json({ object: 'response', status: 'completed', output: [{ type: 'message', role: 'assistant',
         content: [{ type: 'output_text', text: flags.answer ?? (input.message === 'Work note' ? 'Work summary.' : 'Personal summary.') }] }] });
+    }
+    if (url.hostname.endsWith('.vercel-queue.com') && flags.jobs) {
+      flags.jobs.push({job:JSON.parse(Buffer.from(opts.body).toString()),delay:opts.headers.get('Vqs-Delay-Seconds')});
+      return Response.json({messageId:'test-id'});
     }
     assert.equal(opts.redirect, 'error');
     if (url.hostname === 'routes.googleapis.com' && flags.routeResponse) {
@@ -1419,4 +1423,37 @@ test('signed owner texts about the commute use Google Routes and keep directions
   assert.doesNotMatch(JSON.stringify([flags.plans, (await store.get('agent_dialog')).data]), /SecretStart|HiddenOffice/);
   assert.deepEqual((await store.get('commute')).data, saved);
   assert.equal(calls.length, 0);
+});
+
+test('signed owner reminder texts schedule once, read back and cancel independently of morning calls', async t => {
+  const { flags, send, fields, store } = await smsFixture(t);
+  for (const [key,value] of Object.entries({VERCEL_REGION:'iad1',VERCEL_DEPLOYMENT_ID:'dpl_test',VERCEL_OIDC_TOKEN:'test.'+Buffer.from(JSON.stringify({exp:Date.now()/1000+3600})).toString('base64url')+'.test'})) {
+    const old = process.env[key];
+    process.env[key] = value;
+    t.after(()=>{if(old==null) delete process.env[key]; else process.env[key]=old;});
+  }
+  flags.jobs = [];
+  await store.put('morning',{id:'unchanged',status:'scheduled',starts:[Date.now()+500000]});
+  const alarm = await store.get('morning');
+  flags.plan = () => ({action:'chat',reply:'I can only make scheduled wake-up calls.'});
+  const request = fields('Can you call me in 15 minutes and remind me to get a toothbrush for Quinn?');
+  const first = await send(request);
+  assert.match(first,/One reminder call scheduled in 15 minutes.*get a toothbrush for Quinn/);
+  assert.equal(flags.jobs.length,1);
+  assert.equal(flags.jobs[0].job.kind,'reminder');
+  assert.doesNotMatch(JSON.stringify(flags.jobs),/Quinn|toothbrush/);
+  assert(Number(flags.jobs[0].delay) <= 900 && Number(flags.jobs[0].delay)>890);
+  assert.equal(await send(request),undefined);
+  flags.plan = () => ({action:'reminder',operation:'list'});
+  assert.match(await send('What reminders do I have?'),/toothbrush/);
+  flags.plan = () => ({action:'reminder',operation:'cancel',note:'toothbrush'});
+  assert.match(await send('Cancel the toothbrush reminder'),/Canceled/);
+  assert.deepEqual((await store.get('reminders')).data.items,[]);
+  assert.deepEqual(await store.get('morning'),alarm);
+  flags.plan = () => ({action:'clarify',reply:'When should I call?'});
+  assert.match(await send('Remind me to get milk by phone'),/When/);
+  flags.plan = () => ({action:'reminder',operation:'schedule',note:'get milk',delayMinutes:10,resume:true});
+  assert.match(await send('In ten minutes'),/scheduled.*get milk/);
+  assert.equal(flags.jobs.length,2);
+  assert.deepEqual(await store.get('morning'),alarm);
 });

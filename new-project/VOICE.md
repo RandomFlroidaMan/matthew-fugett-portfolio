@@ -273,3 +273,25 @@ jobs then fail the active schedule check. Turning off traffic or erasing the
 route prevents future checks and leaves already adjusted alarms in place.
 The first call can give a fresh estimate via Twilio speech. A failed lookup
 does not block dialing or enable recording.
+
+## One-time reminder calls
+
+Call in or text the owner line and ask “Call me in 15 minutes and remind me to
+buy toothpaste.” Ask for pending reminders or cancel one by task. If a project
+PIN is requested, enter it for reminder access. Callers without the verified
+owner flag cannot access reminders. Enabling transcript saving is optional.
+The private dashboard also lists and cancels individual pending reminders.
+
+A reminder calls the enrolled owner once. It may reach voicemail. Calls are
+unrecorded and use Twilio speech without the wake-up confirmation loop.
+Use a delay of one minute to six days or a clock time in Tampa (Eastern) or
+Pensacola (Central). Name the zone when traveling. Up to eight reminders can
+be pending. Use a short task up to 220 characters. Reminder requests can
+be saved as part of the original text or opted-in call history.
+
+The existing Vercel worker handles signed reminder jobs. No extra credentials
+or cron service are required. Pending tasks live in a separate encrypted
+Sync document with a seven-day TTL. Only an opaque ID, time and proof go
+into the queue. Claiming removes the task before dialing. Duplicate jobs,
+canceled jobs and arrivals more than two minutes late cannot dial. A queued
+receipt confirms scheduling only. Keep a backup for time-critical tasks.

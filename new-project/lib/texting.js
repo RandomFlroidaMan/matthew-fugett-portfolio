@@ -1,3 +1,4 @@
+import { directReminder, reminderRequest } from './reminders.js';
 import { inOrder } from './text-memory.js';
 import { createHmac } from 'node:crypto';
 import { projectReply } from './projects.js';
@@ -87,6 +88,7 @@ export async function texting(body, config, store) {
 }
 
 export async function replyToText(fields, config, store, generate, defer) {
+  const received = Date.now();
   const media = Number(fields.NumMedia || 0);
   const keyword = fields.Body?.trim().toUpperCase() || '';
   if (fields.OptOutType === 'STOP' || /^(STOP|STOPALL|CANCEL|END|QUIT|REVOKE|OPTOUT|UNSUBSCRIBE)$/.test(keyword)) {
@@ -106,7 +108,7 @@ export async function replyToText(fields, config, store, generate, defer) {
     throw error;
   }
   if (keyword === 'HELP' || keyword === 'INFO') {
-    return 'Ask a question, search mail, or set a wake-up. For example, “Find emails about my flight” or “Wake me at 6 AM.”';
+    return 'Ask a question, search mail, set a wake-up or request a reminder call. For example, “Find emails about my flight” or “Wake me at 6 AM.”';
   }
   if (keyword === '#MODEL') return 'Configured text model: ' + textModel() +
     '. Ask which model answered to check the live API.';
@@ -119,6 +121,7 @@ export async function replyToText(fields, config, store, generate, defer) {
   const processText = () => modelUsage.run({}, async () => {
     let answer, dialog, route;
     const text = (fields.Body || '').trim().slice(0, 1600);
+    const direct = !media && directReminder(text);
     const forget = /^#?forget$/i.test(text);
     try {
       // Explicit controls retain their exact semantics. Everything conversational
@@ -131,7 +134,7 @@ export async function replyToText(fields, config, store, generate, defer) {
           route = await dialog.run();
         } catch (error) {
           // Keep deterministic operations available during a model outage.
-          if (!officeIntent(text) && !/\b(?:wake|alarm|call me|stop mornings|remember)\b/i.test(text)) throw error;
+          if (!direct && !officeIntent(text) && !/\b(?:wake|alarm|call me|stop mornings|remember)\b/i.test(text)) throw error;
         }
       }
       if (!await enrolled()) return;
@@ -139,8 +142,11 @@ export async function replyToText(fields, config, store, generate, defer) {
       const request = route?.resumed || text;
       const legacy = !route || action === 'other';
       const office = !media && (action === 'office' || action === 'status' || (legacy && officeIntent(text)));
-      const recentAccount = legacy && !media && !office ? await recentMailAccount(text, store, data.at) : undefined;
-      if (route && 'reply' in route) answer = route.reply;
+      const recentAccount = !direct && legacy && !media && !office ? await recentMailAccount(text, store, data.at) : undefined;
+      if (direct || route?.reminder) {
+        answer = await reminderRequest(direct || route.reminder,config,store,{ enrolled, received });
+        if (!answer) return;
+      } else if (route && 'reply' in route) answer = route.reply;
       else if (media > 1) answer = 'Send one photo at a time.';
       else if (office || recentAccount) {
         answer = await officeReply(action === 'status' ? 'Can you access my Gmail?' : request,

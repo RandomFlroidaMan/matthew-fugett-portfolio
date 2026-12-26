@@ -392,6 +392,13 @@
       <p>Say “I’m up” or press 1 to stop for the morning. Press 2 for five more minutes. Six attempts max, five minutes apart.</p>
       <small>Wake-up and test calls stay out of chat history. Twilio and OpenAI charges apply. Calls can fail or arrive late. Keep a separate alarm.</small>
     </section>
+    <section id="reminderCalls">
+      <div class="row"><h2>Reminder calls</h2><button id="listReminders">Show pending calls</button></div>
+      <p>Call or text AEGIS from your enrolled phone. If asked for a project PIN, enter it to use reminders.</p>
+      <p class="status">“Call me in 15 minutes and remind me to pick up toothpaste.”</p>
+      <small>One paid call per reminder, with no retries or recording. Your reminder may be heard on voicemail. Wake-up calls stay separate.</small>
+      <div id="pendingReminders" aria-live="polite"></div>
+    </section>
     <section>
       <div class="row"><h2>Text messages</h2><button id="checkSms">Check texting</button></div>
       <p id="smsState" role="status">Check your Twilio number and campaign without sending a text.</p>

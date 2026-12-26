@@ -218,3 +218,24 @@ $('enableSms').onclick = task(async () => {
   }
 });
 $('stopSms').onclick = task(() => sms('sms-off'));
+
+function showReminders({items}) {
+  const panel = $('pendingReminders');
+  panel.replaceChildren();
+  $('listReminders').textContent = 'Refresh';
+  if (!items.length) panel.textContent = 'No pending reminder calls.';
+  for (const item of items) {
+    const row = document.createElement('div');
+    row.className = 'row';
+    const note = document.createElement('p');
+    note.textContent = item.time + ' · ' + item.note;
+    const cancel = document.createElement('button');
+    cancel.textContent = 'Cancel reminder';
+    cancel.onclick = task(async () => {
+      showReminders(await api('reminder-cancel',{id:item.id}));
+    });
+    row.append(note,cancel);
+    panel.append(row);
+  }
+}
+$('listReminders').onclick = task(async () => showReminders(await api('reminder-list')));

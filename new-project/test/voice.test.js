@@ -124,6 +124,7 @@ test('signed caller connects to Realtime through the SIP header', async () => {
   assert.equal(call.method, 'POST');
   assert.equal(call.url, settings.OPENAI_BASE_URL + '/realtime/calls/rtc_test/accept');
   assert.equal(call.data.type, 'realtime');
+  assert.equal(call.data.tools,undefined);
   assert.equal(call.data.audio.output.voice, 'marin');
   assert.equal(greetings.length, 1);
   const { url, event, endpoint } = greetings[0];
@@ -225,8 +226,56 @@ test('the signed Twilio PIN step gates the project ticket and allows private ski
   assert.equal((await twilioCall({...fields,Digits:'124569'},'bad',path)).status,403);
   const skip = await (await twilioCall({...fields,Digits:''},undefined,path)).text();
   assert.match(skip, /<Dial/);
-  assert.doesNotMatch(skip, /\.save\./);
+  assert.doesNotMatch(skip, /\.save\.|\.owner\./);
   const approved = await (await twilioCall({...fields,Digits:'124569'},undefined,path)).text();
-  assert.match(approved, /\.save\.pa{24}\./);
+  assert.match(approved, /\.owner\.save\.pa{24}\./);
   assert.doesNotMatch(approved,/124569/);
+});
+
+test('only a signed owner call can access the Realtime reminder tool with history off',async t=>{
+  const { privateSettings,seal } = await import('../lib/private.js');
+  Object.assign(process.env,{VERCEL_ENV:'production',VERCEL_PROJECT_PRODUCTION_URL:'voice.example.org',
+    TWILIO_ACCOUNT_SID:'AC'+'f'.repeat(32),TWILIO_NUMBER:'+12025550104',AEGIS_ACCESS_KEY:randomBytes(24).toString('hex')});
+  const cfg=privateSettings();
+  const original=globalThis.fetch;
+  t.mock.method(globalThis,'fetch',async (url,init)=>{
+    if (url.pathname === '/v1/Services') return Response.json({services:[
+      {sid:'IS'+'b'.repeat(32),unique_name:'default'}],meta:{key:'services'}});
+    if (url.pathname?.endsWith('_consent')) return Response.json({data:seal(cfg,'consent',{enabled:false})});
+    if (url.pathname?.endsWith('_reminders')) return Response.json({}, {status:404});
+    return original(url,init);
+  });
+  const owner={From:cfg.owner,To:cfg.from,AccountSid:cfg.sid};
+  const proof=(await (await twilioCall(owner)).text()).match(/X-Aegis=([^<]+)/)[1];
+  assert.match(proof,/\.owner\./);
+  assert.doesNotMatch(proof,/\.save\./);
+  const guest=await (await twilioCall({...owner,From:caller})).text();
+  assert.doesNotMatch(guest,/\.owner\./);
+  await incoming([{name:'X-Aegis',value:proof.replace('.owner.','.')}]);
+  assert.match(outbound.at(-1).url,/reject$/);
+  const ctx=Symbol.for('@vercel/request-context');
+  const pending=[],old=globalThis[ctx];
+  globalThis[ctx]={get:()=>({waitUntil:promise=>pending.push(promise)})};
+  t.after(()=>{if(old)globalThis[ctx]=old;else delete globalThis[ctx];});
+  assert.equal((await incoming([{name:'X-Aegis',value:proof}])).status,204);
+  const options=outbound.at(-1).data;
+  assert.equal(options.tools[0].name,'reminder_call');
+  assert.equal(options.audio.input,undefined);
+  assert.equal(pending.length,1);
+  const [socket]=control.clients;
+  try {
+    const output=new Promise((resolve,reject)=>{
+      const timer=setTimeout(()=>reject(new Error('no result from live control socket')),2000);
+      socket.once('message',raw=>{clearTimeout(timer);resolve(JSON.parse(raw));});
+    });
+    socket.send(JSON.stringify({type:'response.done',response:{status:'completed',output:[
+      {type:'function_call',name:'reminder_call',status:'completed',call_id:'call1',arguments:JSON.stringify({operation:'list',note:''})}
+    ]}}));
+    const event=await output;
+    assert.equal(event.item.call_id,'call1');
+    assert.match(event.item.output,/No pending reminder calls/);
+  } finally {
+    socket.close();
+    await Promise.all(pending);
+  }
 });

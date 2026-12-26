@@ -1,3 +1,4 @@
+import { reminderPanel } from '../lib/reminders.js';
 import { QueueClient } from '@vercel/queue';
 import { change, matches, checkSettings, storage } from '../lib/private.js';
 import { continueChat } from '../lib/assistant.js';
@@ -57,6 +58,9 @@ export async function manage(body, config, store, queue, now = Date.now()) {
       return texting(body, config, store);
     case 'continue':
       return followUp(store, config, body, continueChat);
+    case 'reminder-list':
+    case 'reminder-cancel':
+      return reminderPanel(body, store, now);
     case 'commute-read':
     case 'commute-preview':
     case 'commute-save':
