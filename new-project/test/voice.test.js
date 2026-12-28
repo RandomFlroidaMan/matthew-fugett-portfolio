@@ -232,7 +232,7 @@ test('the signed Twilio PIN step gates the project ticket and allows private ski
   assert.doesNotMatch(approved,/124569/);
 });
 
-test('only a signed owner call can access the Realtime reminder tool with history off',async t=>{
+test('only a signed owner call can access Realtime reminder and Gmail tools with history off',async t=>{
   const { privateSettings,seal } = await import('../lib/private.js');
   Object.assign(process.env,{VERCEL_ENV:'production',VERCEL_PROJECT_PRODUCTION_URL:'voice.example.org',
     TWILIO_ACCOUNT_SID:'AC'+'f'.repeat(32),TWILIO_NUMBER:'+12025550104',AEGIS_ACCESS_KEY:randomBytes(24).toString('hex')});
@@ -242,7 +242,7 @@ test('only a signed owner call can access the Realtime reminder tool with histor
     if (url.pathname === '/v1/Services') return Response.json({services:[
       {sid:'IS'+'b'.repeat(32),unique_name:'default'}],meta:{key:'services'}});
     if (url.pathname?.endsWith('_consent')) return Response.json({data:seal(cfg,'consent',{enabled:false})});
-    if (url.pathname?.endsWith('_reminders')) return Response.json({}, {status:404});
+    if (/_reminders$|_texts$|_office_settings$|_mail_gmail$/.test(url.pathname)) return Response.json({}, {status:404});
     return original(url,init);
   });
   const owner={From:cfg.owner,To:cfg.from,AccountSid:cfg.sid};
@@ -259,19 +259,31 @@ test('only a signed owner call can access the Realtime reminder tool with histor
   t.after(()=>{if(old)globalThis[ctx]=old;else delete globalThis[ctx];});
   assert.equal((await incoming([{name:'X-Aegis',value:proof}])).status,204);
   const options=outbound.at(-1).data;
-  assert.equal(options.tools[0].name,'reminder_call');
+  assert.deepEqual(options.tools.map(tool=>tool.name),['reminder_call','watch_gmail']);
+  assert.deepEqual(options.tools[1].parameters.required,['sender','caseId','topic']);
+  assert.match(options.instructions,/watch_gmail/);
   assert.equal(options.audio.input,undefined);
   assert.equal(pending.length,1);
   const [socket]=control.clients;
   try {
-    const output=new Promise((resolve,reject)=>{
+    const results = new Promise((resolve,reject)=>{
+      const events = [];
       const timer=setTimeout(()=>reject(new Error('no result from live control socket')),2000);
-      socket.once('message',raw=>{clearTimeout(timer);resolve(JSON.parse(raw));});
+      socket.on('message',raw=>{
+        events.push(JSON.parse(raw));
+        if (events.length === 3) {clearTimeout(timer);resolve(events);}
+      });
     });
     socket.send(JSON.stringify({type:'response.done',response:{status:'completed',output:[
-      {type:'function_call',name:'reminder_call',status:'completed',call_id:'call1',arguments:JSON.stringify({operation:'list',note:''})}
+      {type:'function_call',name:'reminder_call',status:'completed',call_id:'call1',arguments:JSON.stringify({operation:'list',note:''})},
+      {type:'function_call',name:'watch_gmail',status:'completed',call_id:'call2',
+        arguments:JSON.stringify({sender:'apple.com',caseId:'123456789',topic:''})}
     ]}}));
-    const event=await output;
+    const [event,alert,speech]=await results;
+    assert.equal(alert.item.call_id,'call2');
+    assert.match(alert.item.output,/Enable texts/);
+    assert.equal(speech.response.tool_choice,'none');
+    assert.match(speech.response.instructions,/digit by digit/);
     assert.equal(event.item.call_id,'call1');
     assert.match(event.item.output,/No pending reminder calls/);
   } finally {

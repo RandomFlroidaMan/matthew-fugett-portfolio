@@ -1,3 +1,5 @@
+import { EventEmitter, once } from 'node:events';
+import { handleOwnerTools } from '../lib/voice-tools.js';
 import desk from '../api/desk.js';
 import { alertPanel, deliverAlert } from '../lib/mail-alerts.js';
 import test from 'node:test';
@@ -1704,4 +1706,69 @@ test('Gmail alert retries a transient scheduling failure with the identical job 
   assert.deepEqual(attempts[0],attempts[1]);
   assert.equal(result.items.length,1);
   assert.equal(result.items[0].status,'watching');
+});
+
+function voiceAlerts(t,{cfg,store},queue) {
+  const sent = [];
+  const control = Object.assign(new EventEmitter(),{
+    socket:new EventEmitter(),send(event){sent.push(event);this.emit('sent',event);}
+  });
+  const closed = handleOwnerTools(control,cfg,async()=>store,queue);
+  const hangup = () => { control.socket.emit('close'); return closed; };
+  t.after(hangup);
+  const turn = (id,input,status='completed') => control.emit('response.done',{response:{status,output:[
+    {type:'function_call',name:'watch_gmail',status:'completed',call_id:id,arguments:JSON.stringify(input)}
+  ]}});
+  async function ask(id,input) {
+    const next = once(control,'sent',{signal:AbortSignal.timeout(2000)});
+    turn(id,input);
+    const [event] = await next;
+    assert.equal(event.item.call_id,id);
+    return JSON.parse(event.item.output).result;
+  }
+  return {turn,ask,hangup,sent};
+}
+
+test('voice Gmail watch survives hangup and checks new replies for the enrolled phone exactly once',async t=>{
+  enableTestQueue(t);
+  const fixture = await alertFixture(t);
+  const {cfg,store,run,sample,jobs,outbound,panel} = fixture;
+  const {turn,ask,hangup,sent} = voiceAlerts(t,fixture);
+  const input = {sender:'apple.com',caseId:'00123456789',topic:''};
+  turn('partial',input,'cancelled');
+  const first = ask('watch1',input);
+  turn('watch1',input);
+  assert.match(await first,/Watching Gmail for apple.com.*00123456789/);
+  assert.match(await ask('watch2',input),/Already watching/);
+  assert.equal(sent.filter(e=>e.type==='response.create').length,2);
+  assert.equal(jobs.length,1);
+  assert.equal(jobs[0].deployment,'dpl_test');
+  assert.doesNotMatch(JSON.stringify(jobs),/apple|00123456789/);
+  assert.equal((await store.get('reminders')).data,null);
+  assert.equal((await store.get('morning')).data,null);
+  await hangup();
+  sample('Unrelated case 00123456780');
+  await run(jobs[0].job);
+  assert.equal(outbound.length,0);
+  sample('Your reply is here. Private details.',{subject:'Re: 00123456789'});
+  await run(jobs[1].job);
+  await run(jobs[1].job);
+  assert.equal(outbound.length,1);
+  assert.equal(outbound[0].To,cfg.owner);
+  assert.match(outbound[0].Body,/00123456789/);
+  assert.doesNotMatch(JSON.stringify([sent,outbound]),/Private details/);
+  assert.equal((await panel({action:'gmail-alert-list'})).items[0].status,'accepted');
+});
+
+test('voice Gmail alerts reject unclear filters, custom recipients and unavailable scheduling',async t=>{
+  const fixture = await alertFixture(t);
+  const {ask} = voiceAlerts(t,fixture,{send:async()=>{throw new Error('internal provider data');}});
+  const empty = {sender:'',caseId:'',topic:''};
+  assert.match(await ask('empty',empty),/No alert started/);
+  assert.match(await ask('number',{...empty,caseId:123456}),/clarify/);
+  assert.match(await ask('external',{...empty,sender:'apple.com',to:'+12025550111'}),/clarify/);
+  assert.match(await ask('domain',{...empty,sender:'Apple'}),/domain/);
+  assert.match(await ask('offline',{...empty,topic:'flight changes'}),/No alert started/);
+  assert.equal((await fixture.store.get('gmail_alerts')).data,null);
+  assert.equal(fixture.outbound.length,0);
 });

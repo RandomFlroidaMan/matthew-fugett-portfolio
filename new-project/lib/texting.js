@@ -1,4 +1,4 @@
-import { directAlert, alertTextReply } from './mail-alerts.js';
+import { directAlert, alertRequest } from './mail-alerts.js';
 import { directReminder, reminderRequest } from './reminders.js';
 import { inOrder } from './text-memory.js';
 import { createHmac } from 'node:crypto';
@@ -146,7 +146,7 @@ export async function replyToText(fields, config, store, generate, defer) {
       const office = !media && (action === 'office' || action === 'status' || (legacy && officeIntent(text)));
       const recentAccount = !direct && legacy && !media && !office ? await recentMailAccount(text, store, data.at) : undefined;
       if (watch || route?.watch) {
-        answer = await alertTextReply(watch || route.watch,config,store,received);
+        answer = await alertRequest(watch || route.watch,config,store,received);
       } else if (direct || route?.reminder) {
         answer = await reminderRequest(direct || route.reminder,config,store,{ enrolled, received });
         if (!answer) return;

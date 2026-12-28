@@ -55,7 +55,7 @@ export default async function voice(req, res) {
             save = true;
           } else response.say('Continuing without project memory or transcription.');
         } else if (unlocking) save = false;
-        // A skipped or unsuccessful project PIN never grants reminder access.
+        // A skipped or unsuccessful project PIN never grants owner tool access.
         owner = !unlocking || !!generation;
       } catch {
         save = false;

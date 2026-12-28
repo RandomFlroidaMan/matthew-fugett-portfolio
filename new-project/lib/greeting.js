@@ -1,4 +1,4 @@
-import { handleReminderCalls } from './reminder-voice.js';
+import { handleOwnerTools } from './voice-tools.js';
 import { waitUntil } from '@vercel/functions';
 import { capture } from './history.js';
 import { storage } from './private.js';
@@ -22,7 +22,7 @@ export async function greetCaller(client, callID, history, owner) {
       control.on('input_audio_buffer.speech_started', resolve);
       control.socket.once('open', () => {
         if (owner) {
-          waitUntil(handleReminderCalls(control, owner));
+          waitUntil(handleOwnerTools(control, owner));
           listening = true;
         }
         if (history) {

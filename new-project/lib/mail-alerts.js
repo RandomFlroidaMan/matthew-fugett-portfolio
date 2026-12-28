@@ -207,10 +207,10 @@ export function plannedAlert(plan, request) {
   return {operation:plan.operation,sender,caseId,topic};
 }
 
-export async function alertTextReply(request, config, store, received) {
+export async function alertRequest(request, config, store, received, queue) {
   try {
     if (request.operation === 'schedule') {
-      return (await alertPanel({...request,action:'gmail-alert-add'},config,store,undefined,received)).message;
+      return (await alertPanel({...request,action:'gmail-alert-add'},config,store,queue,received)).message;
     }
     const {items} = await alertPanel({action:'gmail-alert-list'},config,store);
     const watching = items.filter(i => ['watching','delayed'].includes(i.status));

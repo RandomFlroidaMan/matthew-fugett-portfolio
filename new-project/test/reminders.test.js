@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter, once } from 'node:events';
 import { directReminder, reminderRequest, smsReminder } from '../lib/reminders.js';
-import { handleReminderCalls } from '../lib/reminder-voice.js';
+import { handleOwnerTools } from '../lib/voice-tools.js';
 import { manage } from '../api/desk.js';
 import { deliver } from '../lib/wake.js';
 const config = {signing:'test',owner:'+12025550100',from:'+12025550101'};
@@ -52,7 +52,7 @@ test('the toothbrush request creates exactly one owner call, no wake prompt, no 
 test('voice completion schedules, reports the verified result and allows a text cancellation',async()=>{
   const {store,queue,jobs,calls}=fixture();
   const control=Object.assign(new EventEmitter(),{socket:new EventEmitter(),send(event){this.emit('sent',event);}});
-  const closed=handleReminderCalls(control,config,async()=>store,queue);
+  const closed=handleOwnerTools(control,config,async()=>store,queue);
   const call = {status:'completed',type:'function_call',call_id:'c1',name:'reminder_call',arguments:JSON.stringify(input)};
   const turn=status=>control.emit('response.done',{response:{status,output:[call]}});
   turn('cancelled');

@@ -57,7 +57,7 @@ query strings. Leave the SMS settings alone.
 - A valid Twilio signature proves the request came from Twilio. Caller ID can
   still be spoofed. Keep this test conversational. Add independent user
   authentication before allowing access to private records or actions.
-- Live voice cannot change schedules. PIN-protected project calls can use selected prior context. Direct owner SMS
+- Live voice can schedule reminder calls and Gmail alerts. Morning schedules are managed by dashboard or text. PIN-protected project calls can use selected prior context. Direct owner SMS
   can update the schedule immediately. The compliance pages stay public.
 
 ## Private page and optional outbound calls
@@ -295,3 +295,21 @@ Sync document with a seven-day TTL. Only an opaque ID, time and proof go
 into the queue. Claiming removes the task before dialing. Duplicate jobs,
 canceled jobs and arrivals more than two minutes late cannot dial. A queued
 receipt confirms scheduling only. Keep a backup for time-critical tasks.
+
+
+## Gmail alerts by phone
+
+Call from the enrolled owner number. If prompted, enter the project PIN.
+Say “Watch for an email from Apple about case 123456789 and text me when
+it arrives.” Use your own case number. You can also say “Text me when I
+get an email about flight changes.” AEGIS reads the filters back after
+scheduling. Speak long identifiers digit by digit. Wait for the spoken
+result before hanging up.
+
+Gmail and inbox texts must already be enabled. Call history is optional.
+The alert checks all Gmail tabs and archived mail about every five minutes
+for 14 days. All specified filters must match. One text goes to the enrolled
+owner on the first new match. An identical active watch is reused. Review
+or cancel watches by text or under Gmail alerts on the dashboard. Voice
+cannot redirect a text, read the mailbox aloud or manage existing watches.
+See MAIL.md for matching and delivery limits.
