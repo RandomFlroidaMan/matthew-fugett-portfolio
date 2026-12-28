@@ -1,5 +1,7 @@
 import { randomUUID, createHmac } from 'node:crypto';
-import { Queue } from '@vercel/queue';
+import { QueueClient } from '@vercel/queue';
+import { setTimeout as delay } from 'node:timers/promises';
+import { queueReason } from './queue-errors.js';
 import { change, matches } from './private.js';
 import { connection, gmailAlertPage, officeConnection } from './mail.js';
 
@@ -69,8 +71,18 @@ function sign(config, id, tick) {
 
 async function enqueue(config, queue, id, tick, delaySeconds = interval) {
   const proof = sign(config, id, tick);
-  await (queue || new Queue()).send('aegis-wake', { kind:'gmail-alert', id, tick, proof },
+  // Use the same deployment-pinned producer as calls, including on every requeue.
+  const producer = queue || new QueueClient();
+  const publish = () => producer.send('aegis-wake', { kind:'gmail-alert', id, tick, proof },
     { delaySeconds, retentionSeconds:3600, idempotencyKey:proof });
+  try { await publish(); }
+  catch (error) {
+    // A short-lived failure may occur after acceptance. Reuse the same job and key.
+    if (!['InternalServerError','TimeoutError','AbortError','ConsumerDiscoveryError'].includes(error?.name) &&
+        !(error instanceof TypeError && error.message === 'fetch failed')) throw error;
+    await delay(500);
+    await publish();
+  }
 }
 
 function publicItems(data, now) {
@@ -113,7 +125,7 @@ export async function alertPanel(body, config, store, queue, now = Date.now()) {
   await permissions(config,store,item);
   // Enqueue first. Uncommitted IDs have no authority and are ignored by the worker.
   try { await enqueue(config,queue,item.id,0); }
-  catch { throw new RangeError('I couldn’t schedule Gmail checks. No alert started.'); }
+  catch (error) { throw new RangeError(queueReason(error) + ' No alert started.'); }
   const data = await change(store,key, old => {
     const items = recent(old,now);
     if (duplicate(old)) throw new RangeError('That Gmail alert is already active.');

@@ -1,3 +1,4 @@
+import desk from '../api/desk.js';
 import { alertPanel, deliverAlert } from '../lib/mail-alerts.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -31,7 +32,7 @@ async function setup(t) {
   Object.assign(process.env, env);
   const server = createServer((req, res) => {
     req.headers.host = 'mail.example.org';
-    const handlers = { gmail, microsoft, 'calendar-google': calendarGoogle, 'calendar-microsoft': calendarMicrosoft, sms };
+    const handlers = { desk, gmail, microsoft, 'calendar-google': calendarGoogle, 'calendar-microsoft': calendarMicrosoft, sms };
     return handlers[req.url.split('?')[0].split('/').at(-1)](req, res);
   });
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
@@ -75,7 +76,12 @@ async function setup(t) {
         content: [{ type: 'output_text', text: flags.answer ?? (input.message === 'Work note' ? 'Work summary.' : 'Personal summary.') }] }] });
     }
     if (url.hostname.endsWith('.vercel-queue.com') && flags.jobs) {
-      flags.jobs.push({job:JSON.parse(Buffer.from(opts.body).toString()),delay:opts.headers.get('Vqs-Delay-Seconds')});
+      if (opts.method === 'DELETE') return new Response(null,{status:204});
+      if (flags.queueFailure || opts.headers.get('Vqs-Routing') === 'follow') {
+        return Response.json({message:'sensitive details ' + env.AEGIS_ACCESS_KEY},{status:flags.queueFailure || 400});
+      }
+      flags.jobs.push({job:JSON.parse(Buffer.from(opts.body).toString()),delay:opts.headers.get('Vqs-Delay-Seconds'),
+        deployment:opts.headers.get('Vqs-Deployment-Id'), idempotency:opts.headers.get('Vqs-Idempotency-Key')});
       return Response.json({messageId:'test-id'});
     }
     assert.equal(opts.redirect, 'error');
@@ -1632,4 +1638,70 @@ test('Gmail alert stops on SMS opt-out or mailbox replacement',async t => {
   assert.equal(outbound.length,0);
   assert.equal(jobs.length,2);
   assert((await panel({action:'gmail-alert-list'})).items.every(i => i.status==='stopped'));
+});
+
+test('Gmail alert dashboard and worker both publish on the call deployment and send one SMS', async t => {
+  const {post, jobs, sample, outbound, cfg} = await alertFixture(t);
+  enableTestQueue(t);
+  const {default:worker} = await import('../api/wake-worker.js');
+  async function check(index) {
+    const {deployment, delay, idempotency, job} = jobs[index];
+    assert.equal(deployment,'dpl_test');
+    assert.equal(delay,'300');
+    assert.equal(idempotency,job.proof);
+    assert.equal(job.tick,index);
+    let result;
+    await worker({method:'POST',body:job,headers:{
+      'ce-type':'com.vercel.queue.v2beta','ce-vqsqueuename':'aegis-wake','ce-vqsconsumergroup':'worker',
+      'ce-vqsmessageid':'msg-'+index,'ce-vqsreceipthandle':'lease-'+index,'ce-vqsdeliverycount':'1',
+      'ce-vqsregion':'iad1','content-type':'application/json'
+    }},{status(code){assert.equal(code,200);return this;},json(value){result=value;}});
+    assert.equal(result.status,'success');
+  }
+  const filter = {sender:'apple.com',caseId:'123456789',topic:'Your case'};
+  const start = await post('desk','gmail-alert-add',undefined,env.AEGIS_ACCESS_KEY,filter);
+  const data = await start.json();
+  assert.equal(start.status,200,JSON.stringify(data));
+  assert.equal(data.items[0].status,'watching');
+  await check(0);
+  assert.equal(jobs.length,2);
+  assert.equal(outbound.length,0);
+  sample('Your case 123456789 has been resolved.');
+  await check(1);
+  await check(1);
+  assert.equal(jobs.length,2);
+  assert.equal(outbound.length,1);
+  assert.equal(outbound[0].To,cfg.owner);
+  assert.match(outbound[0].Body,/apple.com.*123456789/);
+  const status = await (await post('desk','gmail-alert-list')).json();
+  assert.equal(status.items[0].status,'accepted');
+  assert.ok(status.items[0].checked);
+});
+
+test('Gmail alert dashboard reports a queue denial safely and allows a clean retry',async t => {
+  const {post, flags, jobs, store} = await alertFixture(t);
+  enableTestQueue(t);
+  const start = () => post('desk','gmail-alert-add',undefined,env.AEGIS_ACCESS_KEY,{sender:'apple.com'});
+  flags.queueFailure = 403;
+  const {error} = await (await start()).json();
+  assert.match(error,/denied queue access.*No alert started/);
+  assert(!error.includes(env.AEGIS_ACCESS_KEY));
+  assert.equal((await store.get('gmail_alerts')).data,null);
+  flags.queueFailure = 0;
+  assert.equal((await start()).status,200);
+  assert.equal(jobs.length,1);
+});
+
+test('Gmail alert retries a transient scheduling failure with the identical job and idempotency key',async t => {
+  const {cfg,store} = await alertFixture(t);
+  const attempts = [];
+  const queue = { send:async (...args) => {
+    attempts.push(args);
+    if (attempts.length === 1) throw Object.assign(new Error('temporary'),{name:'InternalServerError'});
+  }};
+  const result = await alertPanel({action:'gmail-alert-add',caseId:'123456789'},cfg,store,queue);
+  assert.equal(attempts.length,2);
+  assert.deepEqual(attempts[0],attempts[1]);
+  assert.equal(result.items.length,1);
+  assert.equal(result.items[0].status,'watching');
 });

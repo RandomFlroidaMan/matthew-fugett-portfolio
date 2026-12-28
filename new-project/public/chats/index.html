@@ -155,8 +155,9 @@
       <input id="alertSender" maxlength="100" placeholder="apple.com" autocapitalize="none" spellcheck="false">
       <label for="alertCase">Exact case ID</label>
       <input id="alertCase" maxlength="48" placeholder="Optional" autocapitalize="none" spellcheck="false">
-      <label for="alertTopic">Topic words</label>
+      <label for="alertTopic">Topic words (optional)</label>
       <input id="alertTopic" maxlength="100" placeholder="e.g. flight itinerary">
+      <small>For a case ID, leave this blank unless the reply must also contain every word you enter.</small>
       <button class="primary">Start watching</button>
       <p id="alertResult" role="status"></p>
       <small>Checks all Gmail tabs and archived mail about every 5 minutes for 14 days. All topic words must appear in the subject or body. Case alerts try to skip automatic receipts. Spam, Trash, sent mail and drafts are excluded.</small>

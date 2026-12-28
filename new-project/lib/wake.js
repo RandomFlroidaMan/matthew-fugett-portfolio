@@ -1,3 +1,4 @@
+import { queueReason } from './queue-errors.js';
 import { deliverReminder } from './reminders.js';
 import { tampa, zone } from './tampa.js';
 import { createHmac, randomUUID } from 'node:crypto';
@@ -74,22 +75,9 @@ function sign(config, kind, id, start, attempt) {
     .update(JSON.stringify([kind, id, start, attempt])).digest('hex');
 }
 
-// Queue errors may contain authentication or request data. Only surface known causes.
 export class SchedulingError extends Error {
   constructor(error) {
-    const messages = new Map([
-      ['UnauthorizedError', 'Vercel Queues could not authenticate the deployment.'],
-      ['ForbiddenError', 'Vercel denied queue access for this deployment.'],
-      ['BadRequestError', 'Vercel Queues rejected a scheduling request.'],
-      ['ConsumerDiscoveryError', 'Vercel could not find the wake-up worker.'],
-      ['ConsumerRegistryNotConfiguredError', 'Vercel has no queue worker registry configured.'],
-      ['TooManyRequestsError', 'Vercel Queues is busy. Try again in a minute.'],
-      ['InternalServerError', 'Vercel Queues is temporarily unavailable.']
-    ]);
-    let reason = messages.get(error.name);
-    if (error.message?.startsWith('Failed to get OIDC token')) reason = 'Vercel did not supply a queue sign-in token (OIDC).';
-    if (error.message?.startsWith('No deployment ID')) reason = 'Vercel did not supply the deployment ID.';
-    super((reason || 'Could not reach Vercel Queues.') + ' Schedule unchanged. You can still use Call me now.');
+    super(queueReason(error) + ' Schedule unchanged. You can still use Call me now.');
   }
 }
 
