@@ -10,6 +10,7 @@ const day = 86400000;
 const ttl = 15 * 86400;
 const recent = (data, now) => (data?.items || []).filter(i => now < i.start + ttl * 1000);
 const interval = 300;
+const caseFilterVersion = 1;
 const words = s => s.toLowerCase().match(/[\p{L}\p{N}]+/gu) || [];
 const clean = s => typeof s === 'string' ? s.trim().replace(/\s+/g, ' ') : '';
 const active = (item, now) => item.status === 'watching' && item.expires > now;
@@ -33,6 +34,20 @@ function query(item) {
     item.caseId && '"' + item.caseId + '"', ...words(item.topic).map(w => '"' + w + '"')].filter(Boolean).join(' ');
 }
 
+// A support agent may keep the receipt subject or quote the original message.
+// Classify only the new opening, while matching the ID against the full thread text.
+function caseReceipt({auto,subject,text}) {
+  if (auto || /^(?:automatic reply|case (?:created|confirmation|received))\b/i.test(subject)) return true;
+  const opening = text.split(/(?:^|\n)\s*(?:>|On .+ wrote:|--+\s*Original Message)/i,1)[0]
+    .replace(/\s+/g,' ').trim().slice(0,650);
+  const received = /\b(?:thank(?:s| you) for (?:contacting|submitting)|we(?:’ve| have|'ve)? received your (?:support )?(?:request|message|inquiry|case))\b/i;
+  const pending = /\b(?:get back to you|(?:will|[’']ll) (?:review|respond|be in touch|contact you|reply)|reply soon)\b/i;
+  if (received.test(opening) && pending.test(opening)) return true;
+  if (!received.test(subject)) return false;
+  // A receipt can also be just the case number underneath a confirmation subject.
+  return !opening || /^(?:your )?case (?:id|number)\s*(?:is|:|#)?\s*[a-z0-9-]+[.!]?$/i.test(opening);
+}
+
 export function alertMatches(item, row) {
   if (!row.sender || row.at < item.start || row.at >= item.expires) return false;
   const domain = row.sender.split('@')[1];
@@ -41,10 +56,7 @@ export function alertMatches(item, row) {
   const content = row.subject + '\n' + row.text;
   if (item.caseId) {
     if (!new RegExp('(?:^|[^a-z0-9-])' + item.caseId + '(?![a-z0-9-])', 'i').test(content)) return false;
-    // Look only at the opening for acknowledgments. A real reply may quote the receipt.
-    const opening = row.text.split(/(?:^|\n)\s*(?:>|On .+ wrote:|--+ Original Message)/i)[0].replace(/\s+/g,' ').slice(0,650);
-    if (row.auto || /^(?:thank(s| you) for contacting|we(?:’ve| have|'ve)? received|automatic reply|case (?:created|confirmation|received))/i.test(row.subject) ||
-        /\b(?:thank(?:s| you) for contacting|we(?:’ve| have|'ve)? received your (?:request|message|inquiry|case))\b.{0,360}\b(?:get back|will review|[’']ll review|respond|be in touch|contact you|reply soon)/i.test(opening)) return false;
+    if (caseReceipt(row)) return false;
   }
   if (!item.topic) return true;
   const tokens = new Set(words(content));
@@ -111,7 +123,15 @@ export async function alertPanel(body, config, store, queue, now = Date.now()) {
     Object.keys(filter).every(k => i[k].toLowerCase() === filter[k].toLowerCase()));
   const previous = (await store.get(key)).data;
   const same = duplicate(previous);
-  if (same) {
+  // Queue jobs stay on their original deployment. Only a repeated, identical
+  // case request can move an older watch to this filter without a coverage gap.
+  if (filter.caseId) item.caseFilterVersion = caseFilterVersion;
+  const upgrade = same && filter.caseId && (same.caseFilterVersion || 0) < caseFilterVersion;
+  if (upgrade) {
+    item.start = same.start;
+    item.expires = same.expires;
+    item.attempted = now;
+  } else if (same) {
     const items = publicItems(previous,now);
     const state = items.find(i => i.id === same.id);
     return { items, message:state.status === 'delayed' || state.retry ? 'This alert is delayed. Check its status in Gmail alerts.' :
@@ -128,11 +148,19 @@ export async function alertPanel(body, config, store, queue, now = Date.now()) {
   catch (error) { throw new RangeError(queueReason(error) + ' No alert started.'); }
   const data = await change(store,key, old => {
     const items = recent(old,now);
+    if (upgrade) {
+      // A concurrent cancellation or delivery wins. The old worker also checks
+      // the watch ID under the same revision guard before it can send a text.
+      if (duplicate(old)?.id !== same.id) throw new RangeError('That Gmail alert changed. Refresh to check its status.');
+      return { items:items.map(i => i.id === same.id ? item : i) };
+    }
     if (duplicate(old)) throw new RangeError('That Gmail alert is already active.');
     const watching = items.filter(i => active(i,now));
     if (watching.length >= 5) throw new RangeError('Five Gmail alerts are already running. Cancel one first.');
     return { items:[item,...watching,...items.filter(i => !active(i,now))].slice(0,5) };
   },ttl);
+  if (upgrade) return { items:publicItems(data,now), message:'Updated the existing Gmail watch for ' + describe(item) +
+    '. I’ll recheck from the original start and keep the same expiration.' };
   return { items:publicItems(data,now), message:'Watching Gmail for ' + describe(item) +
     '. I’ll check all tabs and archived mail about every 5 minutes for 14 days and text once on a new match.' };
 }

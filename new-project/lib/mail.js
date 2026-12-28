@@ -861,8 +861,12 @@ function alertText(part) {
   if (part.mimeType === 'text/plain') return plain(part);
   if (part.mimeType === 'text/html') {
     return Buffer.from(part.body?.data || '', 'base64url').toString('utf8')
-      .replace(/<(script|style)\b[^>]*>[\s\S]*?<\/\1>/gi, ' ').replace(/<[^>]*>/g, ' ')
-      .replace(/&(?:nbsp|#160);/gi, ' ').replace(/&amp;/gi, '&');
+      .replace(/<(script|style)\b[^>]*>[\s\S]*?<\/\1>/gi, ' ')
+      // Keep quoted case IDs searchable, but mark the boundary before stripping HTML.
+      .replace(/<blockquote\b[^>]*>|<div\b[^>]*\bclass\s*=\s*["'][^"']*\bgmail_quote\b[^"']*["'][^>]*>/gi, '\n> ')
+      .replace(/<br\b[^>]*>|<\/(?:div|p|tr)>/gi, '\n').replace(/<[^>]*>/g, ' ')
+      .replace(/&(?:nbsp|#160);/gi, ' ').replace(/&(?:rsquo|apos|#39|#8217|#x2019);/gi, "'")
+      .replace(/&gt;/gi, '>').replace(/&amp;/gi, '&');
   }
   return part.mimeType?.startsWith('multipart/') ? (part.parts || []).map(alertText).join('\n') : '';
 }

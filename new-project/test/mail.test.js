@@ -1772,3 +1772,73 @@ test('voice Gmail alerts reject unclear filters, custom recipients and unavailab
   assert.equal((await fixture.store.get('gmail_alerts')).data,null);
   assert.equal(fixture.outbound.length,0);
 });
+
+test('Gmail case watch skips Apple support receipts and texts once for a reply quoting the receipt',async t=>{
+  const {panel,run,sample,jobs,outbound} = await alertFixture(t);
+  const caseId = '00123456789';
+  const subject = 'Thanks for submitting your support request.';
+  const receipt = 'We’ve received your support request and will get back to you as soon as possible. Your case ID is '+caseId+'.';
+  const full = '<h1>Thank you for contacting us.</h1>'+receipt;
+  await panel({sender:'apple.com',caseId});
+  sample(full,{subject,at:1});
+  sample(full,{subject});
+  sample(receipt,{subject});
+  sample(receipt.replace('’','&rsquo;'),{subject:'Support request'});
+  sample('Your case ID is '+caseId+'.',{subject});
+  await run(jobs[0].job);
+  assert.equal(outbound.length,0);
+  assert.equal(jobs.length,2);
+  sample('We reviewed your enrollment. Please sign in again.<blockquote>'+full+'</blockquote>',{subject:'Re: '+subject});
+  await run(jobs[1].job);
+  await run(jobs[1].job);
+  assert.equal(outbound.length,1);
+  assert.match(outbound[0].Body,/00123456789/);
+  assert.doesNotMatch(outbound[0].Body,/enrollment|sign in/);
+});
+
+test('Gmail case watch distinguishes a substantive reply from a quoted Gmail confirmation',async t=>{
+  const {panel,run,sample,jobs,outbound} = await alertFixture(t);
+  await panel({sender:'apple.com',caseId:'123456789'});
+  sample('Please verify your identity.<div class="gmail_quote">Thank you for contacting us. We will get back to you. Case 123456789.</div>',
+    {subject:'Thanks for submitting your support request.'});
+  await run(jobs[0].job);
+  assert.equal(outbound.length,1);
+});
+
+test('repeating a legacy case watch upgrades in place with its original window and no duplicate send',async t=>{
+  const {panel,store,jobs,run,sample,outbound,send} = await alertFixture(t);
+  enableTestQueue(t);
+  const now = Date.now();
+  const filter = {sender:'apple.com',caseId:'00123456789'};
+  const original = await panel(filter,now-600000);
+  const {data,revision} = await store.get('gmail_alerts');
+  delete data.items[0].caseFilterVersion;
+  await store.put('gmail_alerts',data,revision);
+  sample('Thank you for contacting Apple. Please respond with the missing enrollment details. Case 00123456789.',
+    {at:now-300000,subject:'Thank you for contacting Apple Support'});
+  assert.match(await send('Text me when Apple replies to case 00123456789'),/Updated the existing Gmail watch/);
+  const state = await panel(filter);
+  assert.match(state.message,/Already watching/);
+  assert.equal(state.items.length,1);
+  assert.equal(state.items[0].expires,original.items[0].expires);
+  assert.equal(jobs.length,2);
+  await run(jobs[0].job);
+  assert.equal(outbound.length,1); // Only the owner's setup reply.
+  await run(jobs[1].job);
+  await run(jobs[0].job);
+  assert.equal(outbound.length,2);
+  assert.match(outbound[1].Body,/New Gmail match/);
+});
+
+test('a failed upgrade keeps the old job and cancellation during migration cannot revive a watch',async t=>{
+  const {panel,store,cfg} = await alertFixture(t);
+  const filter = {action:'gmail-alert-add',sender:'apple.com',caseId:'123456789'};
+  const {items:[old]} = await panel(filter);
+  const {data,revision} = await store.get('gmail_alerts');
+  delete data.items[0].caseFilterVersion;
+  await store.put('gmail_alerts',data,revision);
+  await assert.rejects(alertPanel(filter,cfg,store,{send:async()=>{throw new Error('offline');}}),/No alert started/);
+  assert.equal((await panel({action:'gmail-alert-list'})).items[0].id,old.id);
+  await assert.rejects(alertPanel(filter,cfg,store,{send:()=>panel({action:'gmail-alert-cancel',id:old.id})}),/alert changed/);
+  assert.deepEqual((await panel({action:'gmail-alert-list'})).items,[]);
+});
