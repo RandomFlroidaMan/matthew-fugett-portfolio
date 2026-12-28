@@ -147,6 +147,21 @@
         </div>
       </details>
     </section>
+    <form id="gmailAlerts">
+      <div class="row"><h2>Gmail alerts</h2><button type="button" id="listAlerts">Refresh alerts</button></div>
+      <p>Get one text when a new email matches. Use any field or combine them to narrow the search.</p>
+      <div id="alertItems" aria-live="polite"></div>
+      <label for="alertSender">Sender email or domain</label>
+      <input id="alertSender" maxlength="100" placeholder="apple.com" autocapitalize="none" spellcheck="false">
+      <label for="alertCase">Exact case ID</label>
+      <input id="alertCase" maxlength="48" placeholder="Optional" autocapitalize="none" spellcheck="false">
+      <label for="alertTopic">Topic words</label>
+      <input id="alertTopic" maxlength="100" placeholder="e.g. flight itinerary">
+      <button class="primary">Start watching</button>
+      <p id="alertResult" role="status"></p>
+      <small>Checks all Gmail tabs and archived mail about every 5 minutes for 14 days. All topic words must appear in the subject or body. Case alerts try to skip automatic receipts. Spam, Trash, sent mail and drafts are excluded.</small>
+      <small>Gmail inbox texts must be enabled. The text includes your filters. Message and data rates may apply.</small>
+    </form>
     <section id="mail">
       <div class="row"><h2>Email</h2><button id="mailCheck">Check setup</button></div>
       <small>Anyone with your AEGIS key can open both inboxes. Microsoft 365 mail stays read-only. Gmail filing is optional. Opening a message preserves its read status. Turn on inbox replies under Calendar, contacts &amp; inbox texts.</small>

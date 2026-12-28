@@ -133,3 +133,6 @@ h2 { margin-right:auto; }
 #pendingReminders:not(:empty) { margin-top:1rem; }
 #pendingReminders .row { padding:.7rem 0; border-top:1px solid #cedfd9; }
 #pendingReminders p { margin:0; flex:1 1 15rem; overflow-wrap:anywhere; }
+#gmailAlerts { overflow-wrap:anywhere; scroll-margin-top:1rem; }
+#alertItems:not(:empty) { margin:1rem 0; }
+#alertResult:not(:empty) { padding:.7rem; border-left:3px solid var(--accent); background:#f3f7f5; }

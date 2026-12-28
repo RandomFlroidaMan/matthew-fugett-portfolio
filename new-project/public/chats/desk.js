@@ -163,7 +163,8 @@ $('login').onsubmit = task(async () => {
   $('login').hidden = true;
   $('secret').value = '';
   $('desk').hidden = $('lock').hidden = false;
-  await Promise.all([mail(), preview(), history(), location.hash === '#commute' && showCommute()]);
+  if (prefill) $('gmailAlerts').scrollIntoView();
+  await Promise.all([loadAlerts(), mail(), preview(), history(), location.hash === '#commute' && showCommute()]);
 });
 $('lock').onclick = () => location.reload();
 $('time').onchange = $('series').onchange = task(preview);
@@ -239,3 +240,56 @@ function showReminders({items}) {
   }
 }
 $('listReminders').onclick = task(async () => showReminders(await api('reminder-list')));
+
+// Fragments stay in the browser. A link only fills the form, never starts polling.
+const prefill = location.hash.startsWith('#gmail-watch?');
+if (prefill) {
+  const params = new URLSearchParams(location.hash.split('?')[1]);
+  window.history.replaceState(null,'',location.pathname);
+  $('alertSender').value = params.get('sender') || '';
+  $('alertCase').value = params.get('caseId') || '';
+  $('alertTopic').value = params.get('topic') || '';
+}
+
+function showAlerts({items,message}) {
+  $('alertItems').replaceChildren();
+  $('alertResult').textContent = message || '';
+  for (const item of items) {
+    const card = document.createElement('div');
+    card.className = 'status';
+    const title = document.createElement('strong');
+    title.textContent = item.label;
+    const detail = document.createElement('small');
+    const status = {
+      watching:item.retry ? 'Gmail check failed. Retrying' : 'Watching until ' + date(item.expires),
+      delayed:'Checks are overdue. Cancel and restart if this persists.',
+      stopped:'Stopped. Check Gmail and text permissions.',
+      expired:'Expired', sending:'Match found. Text requested, delivery unknown.',
+      accepted:'Match found. Twilio accepted the text.',
+      unconfirmed:'Match found. Text unconfirmed. Check Gmail.'
+    };
+    detail.textContent = status[item.status] + (item.checked ? ' · Last checked ' + date(item.checked) : '') + ' · Tampa time';
+    card.append(title,detail);
+    if (['watching','delayed'].includes(item.status)) {
+      const cancel = document.createElement('button');
+      cancel.type = 'button';
+      cancel.textContent = 'Cancel alert';
+      cancel.onclick = task(async () => showAlerts(await api('gmail-alert-cancel',{id:item.id})));
+      card.append(cancel);
+    }
+    $('alertItems').append(card);
+  }
+}
+async function loadAlerts() {
+  try { showAlerts(await api('gmail-alert-list')); }
+  catch { $('alertResult').textContent = 'Couldn’t load Gmail alerts. Refresh alerts to check.'; }
+}
+$('listAlerts').onclick = task(loadAlerts);
+$('gmailAlerts').onsubmit = task(async () => {
+  const sender = $('alertSender').value, caseId = $('alertCase').value, topic = $('alertTopic').value;
+  try {
+    showAlerts(await api('gmail-alert-add',{sender,caseId,topic}));
+    $('gmailAlerts').reset();
+    $('gmailAlerts').scrollIntoView();
+  } catch (err) { $('alertResult').textContent = err.message; }
+});

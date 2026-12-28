@@ -1,3 +1,4 @@
+import { plannedAlert } from './mail-alerts.js';
 import { reminderClock, smsReminder } from './reminders.js';
 import { answerMailTurn, planTurn, publicLookup, modelUsage } from './assistant.js';
 import { commuteText } from './commute.js';
@@ -165,8 +166,12 @@ export async function conversation(text, env) {
     await change(store, key, () => ({ scope:scope.key, enrollment, at:Date.now(), gmail:enabled, mailbox, pending, privateTurn,
       fallback:modelUsage.getStore()?.fallback, turns:append(turns, text, reply) }), privateTurn ? ttl : daySeconds);
   }
-  async function run() {
+  async function run(explicitWatch) {
     const plan = await planTurn(text, history);
+    if (explicitWatch) {
+      privateTurn = true;
+      return {action:'gmail_alert',watch:explicitWatch};
+    }
     if (mailbox && !await sameMailbox(store, mailbox)) return { reply:'Your Gmail connection changed during this request. What should I check now?' };
     if (!await enrolled()) return { reply:undefined };
     // Once mail or other account output enters the exchange, retain the
@@ -193,8 +198,12 @@ export async function conversation(text, env) {
     }
     // Only owner-written details can supply arguments to action handlers.
     // Never include model replies, web content or provider data in a write.
-    const resumed = plan.resume && waiting && ['office','alarm','reminder'].includes(plan.action) &&
+    const resumed = plan.resume && waiting && ['office','alarm','reminder','gmail_alert'].includes(plan.action) &&
       ownerTexts.length > waiting ? ownerTexts.slice(-waiting - 1).join(' ') : undefined;
+    if (plan.action === 'gmail_alert') {
+      const watch = plannedAlert(plan,resumed || text);
+      return watch ? {action:'gmail_alert',watch} : {reply:'What sender, topic or case ID should I use for a Gmail alert? Nothing changed.'};
+    }
     if (plan.action === 'reminder') {
       const reminder = smsReminder(plan,resumed || text);
       return reminder ? { action:'reminder', reminder } : { reply:'Please tell me the reminder and when to call. Nothing changed.' };

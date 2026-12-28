@@ -853,3 +853,38 @@ export async function gmailEvidence(config, store, rows, folder) {
   const settings = await gmailFolderSettings(store);
   return Promise.allSettled(rows.map(row => openMessage(provider, access, row.id, folder, settings)));
 }
+
+// The watch worker uses the same authenticated read path as inbox checks.
+// Gmail searches All Mail server-side. Recheck the actual message before notifying.
+function alertText(part) {
+  if (!part || part.filename || part.body?.attachmentId) return '';
+  if (part.mimeType === 'text/plain') return plain(part);
+  if (part.mimeType === 'text/html') {
+    return Buffer.from(part.body?.data || '', 'base64url').toString('utf8')
+      .replace(/<(script|style)\b[^>]*>[\s\S]*?<\/\1>/gi, ' ').replace(/<[^>]*>/g, ' ')
+      .replace(/&(?:nbsp|#160);/gi, ' ').replace(/&amp;/gi, '&');
+  }
+  return part.mimeType?.startsWith('multipart/') ? (part.parts || []).map(alertText).join('\n') : '';
+}
+
+export async function gmailAlertPage(access, query, cursor, probe = false, skipped = []) {
+  const { ids, next } = await messageIds(access, 'all', query, cursor, probe ? 1 : 6);
+  if (probe) return;
+  if (next?.length > 512 || !ids.every(validMessageId)) throw new MailError('Invalid Gmail page.');
+  // Message contents are immutable. Avoid downloading the same receipts every five minutes.
+  const digest = id => createHash('sha256').update(id).digest('base64url').slice(0,20);
+  const pending = ids.filter(id => !skipped.includes(digest(id)));
+  const rows = await Promise.all(pending.map(async id => {
+    const msg = await read(gmail + '/messages/' + encodeURIComponent(id) + '?format=full', access);
+    const row = gmailRow(msg);
+    if (msg.id !== id || !Number.isSafeInteger(row.at) || !Array.isArray(msg.labelIds) ||
+        !Array.isArray(msg.payload?.headers)) throw new MailError('Incomplete Gmail message.');
+    if (msg.labelIds.some(l => ['SENT','DRAFT','SPAM','TRASH'].includes(l))) return null;
+    const header = name => msg.payload.headers.find(h => h.name.toLowerCase() === name)?.value || '';
+    if (/\bdmarc=fail\b/i.test(header('authentication-results'))) return null;
+    return { at:row.at, sender:senderAddress(msg), subject:row.subject || '',
+      auto:/auto-replied/i.test(header('auto-submitted')) || !!header('x-autoreply'),
+      text:alertText(msg.payload).trim() || msg.snippet || '' };
+  }));
+  return { rows:rows.filter(Boolean), next, skipped:[...skipped,...pending.map(digest)].slice(-12) };
+}

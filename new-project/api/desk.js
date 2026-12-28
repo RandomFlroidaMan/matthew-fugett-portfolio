@@ -1,3 +1,4 @@
+import { alertPanel } from '../lib/mail-alerts.js';
 import { reminderPanel } from '../lib/reminders.js';
 import { QueueClient } from '@vercel/queue';
 import { change, matches, checkSettings, storage } from '../lib/private.js';
@@ -58,6 +59,10 @@ export async function manage(body, config, store, queue, now = Date.now()) {
       return texting(body, config, store);
     case 'continue':
       return followUp(store, config, body, continueChat);
+    case 'gmail-alert-list':
+    case 'gmail-alert-add':
+    case 'gmail-alert-cancel':
+      return alertPanel(body,config,store,queue,now);
     case 'reminder-list':
     case 'reminder-cancel':
       return reminderPanel(body, store, now);

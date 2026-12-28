@@ -1,3 +1,4 @@
+import { alertPanel, deliverAlert } from '../lib/mail-alerts.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
@@ -51,7 +52,7 @@ async function setup(t) {
         const input = JSON.parse(body.input);
         (flags.plans ||= []).push(input);
         const plan = { action:'other', question:'', query:'', number:0, address:false, publicQuery:'', reply:'',
-          unread:false, gmailView:'default', operation:'none', note:'', delayMinutes:0, localTime:'', city:'Tampa', tripMode:'plan', tripDate:'', tripArrival:'', resume:false, ...flags.plan?.(input) };
+          watchSender:'', watchTopic:'', watchCase:'', unread:false, gmailView:'default', operation:'none', note:'', delayMinutes:0, localTime:'', city:'Tampa', tripMode:'plan', tripDate:'', tripArrival:'', resume:false, ...flags.plan?.(input) };
         return Response.json({ object:'response', status:'completed', model:body.model, output:[{ type:'message', role:'assistant',
           content:[{ type:'output_text', text:JSON.stringify(plan) }] }] });
       }
@@ -1427,11 +1428,7 @@ test('signed owner texts about the commute use Google Routes and keep directions
 
 test('signed owner reminder texts schedule once, read back and cancel independently of morning calls', async t => {
   const { flags, send, fields, store } = await smsFixture(t);
-  for (const [key,value] of Object.entries({VERCEL_REGION:'iad1',VERCEL_DEPLOYMENT_ID:'dpl_test',VERCEL_OIDC_TOKEN:'test.'+Buffer.from(JSON.stringify({exp:Date.now()/1000+3600})).toString('base64url')+'.test'})) {
-    const old = process.env[key];
-    process.env[key] = value;
-    t.after(()=>{if(old==null) delete process.env[key]; else process.env[key]=old;});
-  }
+  enableTestQueue(t);
   flags.jobs = [];
   await store.put('morning',{id:'unchanged',status:'scheduled',starts:[Date.now()+500000]});
   const alarm = await store.get('morning');
@@ -1456,4 +1453,183 @@ test('signed owner reminder texts schedule once, read back and cancel independen
   assert.match(await send('In ten minutes'),/scheduled.*get milk/);
   assert.equal(flags.jobs.length,2);
   assert.deepEqual(await store.get('morning'),alarm);
+});
+
+function enableTestQueue(t) {
+  for (const [key,value] of Object.entries({VERCEL_REGION:'iad1',VERCEL_DEPLOYMENT_ID:'dpl_test',VERCEL_OIDC_TOKEN:'test.'+Buffer.from(JSON.stringify({exp:Date.now()/1000+3600})).toString('base64url')+'.test'})) {
+    const old = process.env[key];
+    process.env[key] = value;
+    t.after(()=>{if(old==null) delete process.env[key]; else process.env[key]=old;});
+  }
+}
+
+async function alertFixture(t) {
+  const fixture = await agentFixture(t);
+  const {flags, store} = fixture;
+  const cfg = privateSettings(env);
+  const jobs = flags.jobs = [];
+  const queue = {send:async (topic,job,options) => {
+    assert.equal(topic,'aegis-wake');
+    jobs.push({job,delay:options.delaySeconds});
+  }};
+  let messages = [], serial = 0;
+  flags.override = url => {
+    if (url.pathname.endsWith('/messages')) return Response.json({messages:messages.map(({id}) => ({id}))});
+    const msg = messages.find(m => url.pathname.endsWith('/messages/' + m.id));
+    if (msg) return Response.json(msg);
+    throw Error('Unexpected API');
+  };
+  const sample = (text, {from='Apple <support@developer.apple.com>',at=Date.now(),subject='Your support request',labels=['CATEGORY_UPDATES'],extra=[]}={}) => {
+    messages.push({id:'email'+ ++serial,internalDate:String(at),labelIds:labels,payload:{
+      headers:[{name:'From',value:from},{name:'Subject',value:subject},...extra],
+      mimeType:'text/html',body:{data:Buffer.from('<p>'+text+'</p>').toString('base64url')}
+    }});
+  };
+  const panel = (body={},now) => alertPanel({action:'gmail-alert-add',...body},cfg,store,queue,now);
+  const run = (job,now=Date.now()+300000) => deliverAlert(cfg,async()=>store,job,now,queue);
+  return {...fixture, cfg, panel, jobs, run, sample, reset:()=>{messages=[];}};
+}
+
+test('Gmail alert from a signed owner text searches all tabs, rejects receipts and only texts once',async t => {
+  const {send, sequence, jobs, calls, store, sample, run, panel, outbound, reset, cfg} = await alertFixture(t);
+  enableTestQueue(t);
+  sequence.push({action:'chat',reply:'I cannot do that.'});
+  assert.match(await send('Text me when Apple replies to case 987654321'),/Watching Gmail for apple.com.*987654321/);
+  assert.equal(jobs.length,1);
+  assert.equal(+jobs[0].delay,300);
+  assert.doesNotMatch(JSON.stringify(jobs),/apple|987654321|1202555/);
+  assert.match(calls[0].url.searchParams.get('q'),/after:\d+ -in:sent from:apple.com "987654321"/);
+  assert.equal(calls[0].url.searchParams.has('labelIds'),false);
+  assert.match((await panel({sender:'Apple.com',caseId:'987654321'})).message,/Already/);
+  assert.equal(jobs.length,1);
+  const {job} = jobs[0];
+  await run({...job,tick:1});
+  assert.equal(jobs.length,1);
+  sample('987654321',{at:1});
+  sample('987654321',{from:'Apple <fake@badapple.com>'});
+  sample('987654321',{labels:['SENT']});
+  sample('9876543210');
+  sample('Thanks for contacting us about 987654321. We’ll review your message and get back to you.');
+  sample('987654321',{extra:[{name:'Auto-Submitted',value:'auto-replied'}]});
+  await run(job);
+  assert.equal(jobs.length,2);
+  assert.equal(outbound.length,1);
+  reset();
+  sample('An actual reply. Case <b>987654321</b>. Private email contents.');
+  await run(job);
+  assert.equal(outbound.length,1);
+  await run(jobs[1].job);
+  await run(jobs[1].job);
+  assert.equal(outbound.length,2);
+  assert.match(outbound[1].Body,/New Gmail match for apple.com.*987654321/);
+  assert.equal(outbound[1].To,cfg.owner);
+  assert.doesNotMatch(JSON.stringify([outbound,(await store.get('gmail_alerts')).data]),/Private email contents/);
+  assert.equal((await panel({action:'gmail-alert-list'})).items[0].status,'accepted');
+  assert(calls.every(c => c.method==='GET'));
+});
+
+test('Gmail alert retries provider errors and matches topic words in archived mail',async t => {
+  const {panel, sample, flags, jobs, run, outbound} = await alertFixture(t);
+  await assert.rejects(panel({}),/sender, topic/);
+  await assert.rejects(panel({sender:'apple.com OR from:other.com'}),/sender email/);
+  await panel({sender:'team@example.org',topic:'flight itinerary'});
+  flags.tokenExpired = true;
+  await run(jobs[0].job);
+  assert.equal((await panel({action:'gmail-alert-list'})).items[0].retry,true);
+  flags.tokenExpired = false;
+  sample('Flight details',{from:'team@example.org',subject:'Itinerary',labels:[]});
+  await run(jobs[1].job);
+  assert.equal(outbound.length,1);
+  assert.match(outbound[0].Body,/flight itinerary/);
+});
+
+test('Gmail alert suppresses canceled, expired and revoked watches',async t => {
+  const {panel, jobs, run, store, sample, outbound} = await alertFixture(t);
+  const data = await panel({sender:'apple.com'});
+  sample('reply');
+  await panel({action:'gmail-alert-cancel',id:data.items[0].id});
+  await run(jobs[0].job);
+  await panel({sender:'apple.com'});
+  await run(jobs[1].job,Date.now()+15*86400000);
+  const text = await store.get('texts');
+  await store.put('texts',{...text.data,at:43},text.revision);
+  await run(jobs[1].job);
+  await panel({sender:'apple.com'});
+  await store.put('office_settings',{mail:[]},(await store.get('office_settings')).revision);
+  await run(jobs[2].job);
+  await assert.rejects(panel({sender:'apple.com'}),/enable Gmail/);
+  assert.equal(outbound.length,0);
+  assert.equal(jobs.length,3);
+});
+
+test('Gmail alert conversational topic, clarification, status and cancellation are grounded in owner messages',async t => {
+  const {sequence, send, jobs, run, outbound} = await alertFixture(t);
+  enableTestQueue(t);
+  sequence.push({action:'gmail_alert',operation:'schedule',watchTopic:'unrelated'});
+  assert.match(await send('Alert me about Gmail on flight changes'),/Nothing changed/);
+  sequence.push({action:'clarify',reply:'What topic?'});
+  assert.match(await send('Let me know by text when I get an email about my trip'),/What topic/);
+  sequence.push({action:'gmail_alert',operation:'schedule',watchTopic:'flight changes',resume:true});
+  assert.match(await send('Flight changes'),/Watching Gmail for flight changes/);
+  sequence.push({action:'gmail_alert',operation:'list'});
+  assert.match(await send('What Gmail alerts are running?'),/flight changes \(watching\)/);
+  sequence.push({action:'gmail_alert',operation:'cancel',watchTopic:'flight changes'});
+  assert.match(await send('Stop my Gmail alert for flight changes'),/Canceled/);
+  assert.equal(jobs.length,1);
+  await run(jobs[0].job);
+  assert.equal(outbound.length,5);
+});
+
+test('Gmail alert queue failure or failed probe never confirms a watch',async t => {
+  const {cfg, store, flags, panel, jobs} = await alertFixture(t);
+  const body = {action:'gmail-alert-add',sender:'apple.com'};
+  await assert.rejects(alertPanel(body,cfg,store,{send:async()=>{throw Error('offline');}}),/No alert started/);
+  flags.tokenExpired = true;
+  await assert.rejects(panel(body),/verify Gmail search/);
+  assert.equal((await panel({action:'gmail-alert-list'})).items.length,0);
+  assert.equal(jobs.length,0);
+});
+
+test('Gmail alert paginates, skips duplicate receipts and handles ambiguous Twilio acceptance once',async t => {
+  const {panel, flags, jobs, sample, run, store} = await alertFixture(t);
+  await panel({caseId:'abc-123'});
+  const original = flags.override;
+  let received = 0, attempts = 0;
+  flags.override = url => {
+    if (url.pathname.endsWith('/messages') && !url.searchParams.has('pageToken')) {
+      return Response.json({messages:[{id:'receipt'}],nextPageToken:'more'});
+    }
+    if (url.pathname.endsWith('/receipt')) {
+      received++;
+      return Response.json({id:'receipt',internalDate:String(Date.now()),labelIds:[],payload:{headers:[
+        {name:'From',value:'support@example.org'},{name:'Subject',value:'Case confirmation ABC-123'}]}});
+    }
+    return original(url);
+  };
+  await run(jobs[0].job);
+  assert.equal(jobs[1].delay,15);
+  await run(jobs[1].job);
+  await run(jobs[2].job);
+  assert.equal(received,1);
+  sample('Update',{subject:'Re: ABC-123'});
+  store.client.messages.create = async () => { attempts++; throw Error('timeout'); };
+  await run(jobs[3].job);
+  await run(jobs[3].job);
+  assert.equal(attempts,1);
+  assert.equal((await panel({action:'gmail-alert-list'})).items[0].status,'unconfirmed');
+});
+
+test('Gmail alert stops on SMS opt-out or mailbox replacement',async t => {
+  const {panel,store,jobs,run,outbound,sample,send} = await alertFixture(t);
+  await panel({topic:'travel'});
+  sample('Travel');
+  const gmail = await store.get('mail_gmail');
+  await store.put('mail_gmail',{...gmail.data,link:'new-account'},gmail.revision);
+  await run(jobs[0].job);
+  await panel({topic:'travel'});
+  await send('STOP');
+  await run(jobs[1].job);
+  assert.equal(outbound.length,0);
+  assert.equal(jobs.length,2);
+  assert((await panel({action:'gmail-alert-list'})).items.every(i => i.status==='stopped'));
 });

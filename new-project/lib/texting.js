@@ -1,3 +1,4 @@
+import { directAlert, alertTextReply } from './mail-alerts.js';
 import { directReminder, reminderRequest } from './reminders.js';
 import { inOrder } from './text-memory.js';
 import { createHmac } from 'node:crypto';
@@ -121,6 +122,7 @@ export async function replyToText(fields, config, store, generate, defer) {
   const processText = () => modelUsage.run({}, async () => {
     let answer, dialog, route;
     const text = (fields.Body || '').trim().slice(0, 1600);
+    const watch = !media && directAlert(text);
     const direct = !media && directReminder(text);
     const forget = /^#?forget$/i.test(text);
     try {
@@ -131,10 +133,10 @@ export async function replyToText(fields, config, store, generate, defer) {
       } else if (!generate && !/^CONFIRM(?:\s+[0-9a-f]{6})?$/i.test(text)) {
         try {
           dialog = await conversation(text, { config, store, enrollment:data.at, enrolled });
-          route = await dialog.run();
+          route = await dialog.run(watch);
         } catch (error) {
           // Keep deterministic operations available during a model outage.
-          if (!direct && !officeIntent(text) && !/\b(?:wake|alarm|call me|stop mornings|remember)\b/i.test(text)) throw error;
+          if (!watch && !direct && !officeIntent(text) && !/\b(?:wake|alarm|call me|stop mornings|remember)\b/i.test(text)) throw error;
         }
       }
       if (!await enrolled()) return;
@@ -143,7 +145,9 @@ export async function replyToText(fields, config, store, generate, defer) {
       const legacy = !route || action === 'other';
       const office = !media && (action === 'office' || action === 'status' || (legacy && officeIntent(text)));
       const recentAccount = !direct && legacy && !media && !office ? await recentMailAccount(text, store, data.at) : undefined;
-      if (direct || route?.reminder) {
+      if (watch || route?.watch) {
+        answer = await alertTextReply(watch || route.watch,config,store,received);
+      } else if (direct || route?.reminder) {
         answer = await reminderRequest(direct || route.reminder,config,store,{ enrolled, received });
         if (!answer) return;
       } else if (route && 'reply' in route) answer = route.reply;
