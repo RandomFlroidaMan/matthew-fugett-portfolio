@@ -549,6 +549,24 @@ async function microsoftInbox(access) {
   }));
 }
 
+// MIME filenames are evidence about the envelope only. Never request a file,
+// decode attachment data or treat inline signature images as documents.
+function attachmentNames(part, names = new Set()) {
+  if (!part || names.size >= 5) return [...names];
+  const header = name => part.headers?.find(h => h.name?.toLowerCase() === name)?.value || '';
+  const disposition = header('content-disposition');
+  if (part.filename) {
+    if (!/^inline\b/i.test(disposition) && (!header('content-id') || /^attachment\b/i.test(disposition))) {
+      const name = part.filename.replace(/[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/g,' ')
+        .replace(/https?:\/\/\S+/gi,'[link omitted]').replace(/\s+/g,' ').trim().slice(0,120);
+      if (name) names.add(name);
+    }
+  } else if (part.mimeType?.startsWith('multipart/')) {
+    for (const child of part.parts || []) attachmentNames(child, names);
+  }
+  return [...names];
+}
+
 async function openMessage(provider, access, id, folder, settings, evidence = false) {
   let text;
   if (provider.google) {
@@ -558,7 +576,11 @@ async function openMessage(provider, access, id, folder, settings, evidence = fa
     } else checkSource(msg, folder === 'all' ? 'all' : folder === 'inbox' ? 'INBOX' : (await labelMap(access, settings)).get(folder));
     if (evidence && msg.id !== id) throw new MailError('Gmail returned a different message.');
     text = plain(msg.payload).trim() || (evidence && alertText(msg.payload).trim()) || msg.snippet;
-    if (evidence && !text?.trim()) throw new MailError('No readable message text.');
+    if (evidence) {
+      const files = attachmentNames(msg.payload);
+      if (!text?.trim() && !files.length) throw new MailError('No readable message text.');
+      return { text:text || '', files, at:Number(msg.internalDate) };
+    }
   } else {
     const msg = await read((folder === 'all' ? allMicrosoft : inbox) + '/' + encodeURIComponent(id) +
       '?$select=body,bodyPreview,isDraft', access);
@@ -640,7 +662,7 @@ export async function smsSearch(config, store, name, spec, limit, cursor) {
     return { messages, next: next(token), broad, link };
   }
   const result = await page(cursor?.broad || false);
-  if (!cursor && !result.messages.length && !result.missingHeaders && !result.next && terms?.extra.length && !spec.senders?.length && !spec.period) return page(true);
+  if (!cursor && !result.messages.length && !result.missingHeaders && !result.next && terms?.extra.length && !spec.senders?.length && !spec.period && !spec.files) return page(true);
   return result;
 }
 

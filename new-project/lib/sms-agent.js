@@ -4,7 +4,8 @@ import { planTurn, publicLookup, modelUsage } from './assistant.js';
 import { commuteText } from './commute.js';
 import { connection, gmailEvidence, MailError, smsInbox, smsSearch } from './mail.js';
 import { runTask, readTools } from './sms-task.js';
-import { gmailFilters, isWindowChange, gmailViewName, requestedView, searchRequest, searchTerms } from './mail-search.js';
+import { mailCandidate, candidateList, mailExcerpt } from './mail-candidates.js';
+import { resumeMail, fileFilter, gmailFilters, isWindowChange, gmailViewName, requestedView, searchRequest, searchTerms } from './mail-search.js';
 import { officeSettings, safeRow, secretTopic } from './office.js';
 import { change } from './private.js';
 import { smsScope } from './projects.js';
@@ -58,39 +59,50 @@ async function lookup(plan, text, previous, ownerTexts, { config, store, enrollm
   const permitted = async () => await enrolled() &&
     (await officeSettings({ action:'office-read' }, store)).mail.includes('gmail') && !!mailbox && await sameMailbox(store, mailbox);
   if (!await permitted()) return 'Gmail access by text is off or disconnected. Check Calendar, contacts & inbox texts.';
-  const filters = gmailFilters(text, plan, previous);
+  const resume = !!(plan.continueMail && previous?.next?.gmail);
+  const fileMode = resume || (plan.action === 'answer' && plan.number) ? undefined : fileFilter(text, plan);
+  const lastSearch = previous?.search;
+  const fileClue = fileMode && lastSearch && (plan.refineMail || ['next','answer'].includes(plan.action) ||
+    (plan.query && plan.query === lastSearch.query) || /\b(?:it|that one|the same|that email)\b/i.test(text));
+  const filters = resume ? {...lastSearch, prior:previous} :
+    gmailFilters(text, fileClue ? {...plan,refineMail:true} : plan, previous);
   if (filters.ask) return ask(filters.ask);
-  const { prior, period, senders, alternative, readState } = filters;
+  const { prior, period, senders = [], alternative, readState } = filters;
   const last = prior?.search;
   const next = plan.action === 'next';
-  const requested = requestedView(text, plan.gmailView);
+  const requested = resume ? undefined : requestedView(text, plan.gmailView);
   const gmailView = requested || last?.gmailView || 'primary';
-  const changed = filters.changed || (!!prior && !!requested && requested !== last?.gmailView);
+  const files = fileMode === 'clear' ? undefined : fileMode || last?.files;
+  const changed = filters.changed || (!!prior && !!requested && requested !== last?.gmailView) || !!fileMode;
   const reuse = plan.action === 'answer' && !changed;
   let cursor = next && !changed ? prior?.next?.gmail : undefined;
   const literal = searchRequest(text);
   if (literal?.account === 'microsoft') return 'Microsoft mail is paused. Should I check Gmail instead?';
   const folder = reuse ? prior?.folder : gmailView === 'all' ? 'all' : 'inbox';
-  const query = filters.query ?? (senders.length ? '' : literal?.query || '');
-  const browse = !query && !senders.length && (plan.action === 'inbox' || last?.browse);
+  const clueOnly = fileClue && !/\b(?:from|about|pertaining to|regarding|mentioning)\b/i.test(text);
+  const query = clueOnly ? last.query : filters.query ?? (senders.length ? '' : literal?.query || '');
+  const browse = !query && !senders.length && (!!files || plan.action === 'inbox' || last?.browse);
   const viewName = gmailViewName(gmailView);
-  const goal = filters.dateOnly ? last?.question || '' : plan.question || last?.question || '';
+  const goal = filters.dateOnly || resume || clueOnly ? last?.question || '' : plan.question || last?.question || '';
   const address = plan.address || !!last?.address || !!literal?.address;
-  const spec = { gmailView, browse, query, terms:query && searchTerms(query), address, question:goal, folder,
-    unread:readState === 'unread', readState, period, senders, alternative, account:'gmail' };
+  const spec = cursor ? {...last} : { gmailView, browse:!!browse, query, terms:query && searchTerms(query), address, question:goal, folder,
+    unread:readState === 'unread', readState, period, senders, alternative:clueOnly ? last.alternative : alternative, files, account:'gmail' };
   const number = next || (changed && prior) ? 0 : plan.number;
   const selected = number ? number - 1 : reuse ? prior?.selected : undefined;
   const list = !goal && !address && !number && !reuse && !tools.size;
   if (reuse && !prior?.rows?.length) return 'Which email should I look for?';
   if (!reuse && !spec.terms && (query || !browse && !senders.length)) return 'What sender or topic should I look for?';
-  if (next && prior && !changed && !cursor && (browse || period || senders.length || !plan.query.trim() || plan.query === query)) {
+  if (next && prior && !changed && !cursor && (browse || files || period || senders.length || !plan.query.trim() || plan.query === query)) {
     return 'That was the last page in ' + viewName + '. What else should I search for?';
   }
   if (next && !changed && !cursor && plan.query.trim() && searchTerms(plan.query)) {
     spec.query = plan.query.trim();
     spec.terms = searchTerms(spec.query);
   }
-  let seen = changed || reuse ? [] : [...(prior?.seen || []), ...(prior?.rows || []).map(r => r.id)].slice(-24);
+  const continuing = !!cursor;
+  const progress = {...((continuing || reuse) && prior?.progress)};
+  const seen = new Set(changed || reuse ? [] : [...(prior?.seen || []), ...(prior?.rows || []).map(r => r.id)]);
+  const candidates = [];
   let rows = [], missing = 0, pages = 0, revised = false, truncated = false;
   const question = goal || (address ? 'Find the street address for ' + query :
     list ? 'List matching messages. If no results, consider another search using fewer topic words.' : 'Summarize the selected message.');
@@ -98,7 +110,7 @@ async function lookup(plan, text, previous, ownerTexts, { config, store, enrollm
     [last?.query, literal?.query, query, goal].join(' '))?.[1];
   const canPage = () => !!cursor && pages < 3 && selected == null && !reuse;
   const canRevise = proposal => {
-    if (revised || !spec.terms || reuse || selected != null || pages >= 3 || cursor) return false;
+    if (spec.files || revised || !spec.terms || reuse || selected != null || pages >= 3 || cursor) return false;
     const words = value => value.toLowerCase().match(/[\p{L}\p{N}]+/gu) || [];
     const allowed = words(spec.query);
     if (proposal === undefined) return allowed.length > 1;
@@ -121,67 +133,114 @@ async function lookup(plan, text, previous, ownerTexts, { config, store, enrollm
         spec.terms = searchTerms(spec.query);
       }
       if (command === 'next' && !canPage()) return;
-      if (pages) seen = [...seen,...rows.map(r => r.id)].slice(-24);
       pages++;
       if (reuse) {
         rows = prior.rows.map(row => ({ ...row, name:row.name || prior.name, link:row.link || prior.link }));
         cursor = prior.next?.gmail;
       } else {
-        if (pages === 1) await change(store, 'office_inbox', () => ({}), ttl);
-        const page = browse && !period && readState !== 'read' ? await smsInbox(config, store, 'gmail', spec, cursor) :
-          await smsSearch(config, store, 'gmail', spec, 5, cursor);
+        // A failed continuation must not throw away the last working cursor.
+        if (pages === 1 && !continuing) await change(store, 'office_inbox', () => ({}), ttl);
+        const pageCursor = cursor?.withoutFiles ? undefined : cursor;
+        if (cursor?.withoutFiles) spec.files = 'without';
+        const page = spec.browse && !period && !spec.files && readState !== 'read' ?
+          await smsInbox(config, store, 'gmail', spec, pageCursor) : await smsSearch(config, store, 'gmail', spec, 5, pageCursor);
         if (page.link !== mailbox) throw new MailError('Your Gmail connection changed. Start a new search.');
         if (!await permitted()) return;
-        rows = page.messages.filter(r => !seen.includes(r.id)).map(r => ({ ...safeRow(r), name:'gmail', link:page.link }));
-        cursor = page.next;
+        rows = [];
+        for (const row of page.messages) {
+          if (seen.has(row.id)) continue;
+          seen.add(row.id);
+          rows.push({ ...safeRow(row), name:'gmail', link:page.link });
+        }
+        // A tentative attachment clue changes ordering, not eligibility. The
+        // second pass is disjoint, with the same sender, date and tab.
+        cursor = page.next || (spec.files === 'prefer' ? {link:page.link,withoutFiles:true} : undefined);
         missing += page.missingHeaders || 0;
         if (page.broad) revised = true;
       }
+      const messages = [];
+      const report = { query:spec.query, senders, alternative:spec.alternative, period, readState, view:viewName,
+        files:spec.files, found:rows.length, more:!!cursor, unavailable:missing, revised };
+      if (rows.length && (!list || spec.files)) {
+        if (selected != null && !rows[selected]) return {reply:'Which message did you mean?'};
+        const targets = selected == null ? rows : [rows[selected]];
+        const eligible = targets.filter(r => !secretTopic.test(r.subject));
+        if (!eligible.length && selected != null) return {reply:'These look like security messages. Open them directly in Gmail.'};
+        if (!await permitted()) return;
+        const opened = eligible.length ? await gmailEvidence(config, store, eligible, folder) : [];
+        for (const [i, result] of opened.entries()) {
+          const value = result.value;
+          if (!value || secretTopic.test(value.text) || value.files.some(name => secretTopic.test(name))) continue;
+          const row = eligible[i];
+          const item = mailCandidate(row, value, spec);
+          candidates.push(item);
+          truncated ||= value.text.length > 10000;
+          messages.push({subject:row.subject, from:row.from, received:item.received, files:item.files,
+            text:mailExcerpt(value.text, spec.query)});
+        }
+        missing += targets.length - messages.length;
+        if (list) report.found = messages.length;
+      }
+      if (!await permitted()) return;
+      if (!reuse) {
+        progress.pages = (progress.pages || 0) + 1;
+        progress.checked = (progress.checked || 0) + messages.length;
+        progress.found = (progress.found || 0) + rows.length;
+      }
       const at = Date.now();
       await change(store, 'office_inbox', () => ({
-        enrollment, at, scope, rows, folder, selected, listed:reuse ? prior.listed : list, seen:reuse ? prior.seen : seen,
+        enrollment, at, scope, rows, folder, selected, listed:reuse ? prior.listed : list && !spec.files,
+        seen:reuse ? prior.seen : [...seen].slice(-96), progress,
         search:reuse ? last : spec, next:cursor ? { gmail:cursor } : {}
       }), ttl);
       await change(store, 'office_mail_topic', () => ({ name:'gmail', enrollment, at }), ttl);
-      const report = { query:spec.query, senders, alternative, period, readState, view:viewName,
-        found:rows.length, more:!!cursor, unavailable:missing, revised };
-      const messages = [];
-      if (list || !rows.length) return { report, messages };
-      if (selected != null && !rows[selected]) return {reply:'Which message did you mean?'};
-      const targets = selected == null ? rows : [rows[selected]];
-      const candidates = targets.filter(r => !secretTopic.test(r.subject));
-      if (!candidates.length && selected != null) return {reply:'These look like security messages. Open them directly in Gmail.'};
-      if (!await permitted()) return;
-      const opened = candidates.length ? await gmailEvidence(config, store, candidates, folder) : [];
-      for (const [i, result] of opened.entries()) {
-        const body = result.value?.text;
-        if (!body || secretTopic.test(body)) continue;
-        const {subject, from} = candidates[i];
-        truncated ||= body.length > 10000;
-        messages.push({subject, from, text:body.slice(0,10000)});
-      }
-      missing += targets.length - messages.length;
       return { report:{...report, unavailable:missing, shortened:truncated}, messages };
     },
     async finish({ answer, clarification, failed, messages, attempts }) {
       const range = period ? ' · last ' + parseInt(period,10) + ' ' +
         ({d:'day',m:'month',y:'year'})[period.at(-1)] + (parseInt(period,10) === 1 ? '' : 's') : '';
-      const limits = (missing ? ' Some matches were unavailable.' : '') +
-        (truncated ? ' Long messages were shortened.' : '') + (cursor ? ' There are more matches to check.' : '');
+      const portion = continuing && !list && progress.checked != null ?
+        ' I checked ' + messages.length + ' more this time, ' + progress.checked + ' in total.' : '';
+      const position = continuing && list && progress.found ? ' · ' + progress.found + ' matches so far' : '';
+      const status = (missing ? ' ' + missing + (missing === 1 ? ' match was' : ' matches were') + ' unavailable.' : '') +
+        (truncated ? ' I used excerpts for long messages.' : '');
+      const remaining = cursor?.withoutFiles ? ' I can also check emails without attachments.' :
+        cursor ? ' There are more matches to check.' : continuing ? ' I reached the end of this search.' : '';
+      const limits = status + remaining;
       const broader = revised ? ' I also tried fewer keywords.' : '';
-      if (list && rows.length) return 'Gmail · ' + viewName + range + (revised ? ' · broader matches' : '') + '\n' +
+      const context = spec.files === 'without' ? ' · without attachments' : spec.files ? ' · with attachments' : '';
+      const header = 'Gmail · ' + viewName + range + context + position + (revised ? ' · broader matches' : '');
+      if (list && !spec.files && rows.length) return header + '\n' +
         rows.map((r,i) => (i+1) + '. ' + r.subject + (r.from ? ' · ' + r.from : '')).join('\n') + limits;
-      if (clarification) return ask(clarification);
-      if (answer) return answer + broader + limits;
+      if (answer) return answer + broader + portion + limits;
+      // If a fact couldn't be proven, give the owner actual leads. Preserve
+      // numbering even when the strongest candidate came from an earlier page.
+      if (!reuse && selected == null && !address && candidates.length && (spec.files || !clarification)) {
+        const options = candidates.filter(item => spec.files || item.score >= 2)
+          .sort((a,b) => b.score - a.score).slice(0, list ? 5 : 3);
+        if (options.length) {
+          const saved = await change(store, 'office_inbox', old => old?.enrollment === enrollment && old.scope === scope &&
+            old.rows?.every(r => r.link === mailbox) && {...old, rows:options.map(o=>o.row), listed:list}, ttl);
+          if (!saved || !await permitted()) return;
+          const count = portion || 'I checked ' + messages.length + (messages.length === 1 ? ' email.' : ' emails.');
+          const lead = list ? header : count.trim() + ' Possible matches in ' + viewName + range +
+            (spec.files === 'without' && !options.some(item => item.files.length) ? ' · including mail without attachments' : '');
+          const note = options.some(item => item.files.length) ? '\nI checked filenames only.' : '';
+          return lead + '\n' + candidateList(options) + note + limits;
+        }
+      }
+      if (clarification) return ask(portion ? portion.trim() + ' ' + clarification : clarification);
       let outcome;
-      if (failed) outcome = 'I couldn’t verify the Gmail results' + (messages.length ? ' after checking ' + messages.length + (messages.length === 1 ? ' message.' : ' messages.') : '.');
+      if (failed) outcome = 'I couldn’t verify the Gmail results' + (messages.length && !continuing ? ' after checking ' + messages.length + (messages.length === 1 ? ' message.' : ' messages.') : '.');
+      else if (continuing && messages.length) outcome = 'I still couldn’t verify that.';
       else if (messages.length) outcome = 'I couldn’t verify that in the ' + messages.length + ' Gmail ' +
         (messages.length === 1 ? 'message' : 'messages') + ' I checked.';
       else if (missing) outcome = 'Gmail found matches but I couldn’t inspect their contents.';
       else if (cursor || !attempts.length) outcome = 'I haven’t finished checking ' + viewName + '.';
-      else outcome = (next && !changed ? 'I found no new matches in ' : 'I found no matches in ') + viewName + range + '.';
-      if (Date.now() >= deadline || plan.checks.includes('web')) return outcome + broader + limits;
-      return fallback({ ...plan, address }, ownerTexts, outcome + broader + limits, permitted);
+      else outcome = (next && !changed ? 'I found no new matches in ' : 'I found no matches in ') + viewName + range + context + '.';
+      outcome += broader + portion + limits;
+      if (Date.now() >= deadline || plan.checks.includes('web')) return outcome;
+      return fallback({ ...plan, address }, ownerTexts, outcome, permitted);
     }
   };
   return runTask({question, text, tools, permitted, mail, deadline});
@@ -208,6 +267,7 @@ export async function conversation(text, env) {
     matches: previous && { query: previous.search?.query, goal:previous.search?.question, address:previous.search?.address,
       gmailView:previous.search?.gmailView, hasMore: !!previous.next?.gmail, selected:previous.selected == null ? undefined : previous.selected + 1,
       period:previous.search?.period, senders:previous.search?.senders, readState:previous.search?.readState,
+      files:previous.search?.files, progress:previous.progress, listed:previous.listed,
       alternative:previous.search?.alternative, subjects:previous.rows.map(r => r.subject) } };
   async function remember(reply) {
     if (!await enrolled()) return;
@@ -217,6 +277,11 @@ export async function conversation(text, env) {
   }
   async function run(explicitWatch) {
     const plan = await planTurn(text, history);
+    const active = previous?.search && data?.lastMail && turns.length;
+    plan.continueMail = !!active && resumeMail(text, plan, previous);
+    if (plan.continueMail) {
+      Object.assign(plan,{action:'next', checks:[], number:0, publicQuery:'', address:!!previous.search.address, resume:false});
+    }
     // Resolve an isolated date correction against the active mail task, even
     // if the planner interpreted it as a standalone chat or clarification.
     if (previous?.search && data?.lastMail && turns.length && isWindowChange(text) &&

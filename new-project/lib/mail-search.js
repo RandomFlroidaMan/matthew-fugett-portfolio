@@ -156,9 +156,30 @@ export function gmailQuery(spec, broad = false) {
     return 'from:' + email;
   }).join(' OR ');
   if (period && !/^\d{1,5}[dmy]$/.test(period)) throw new RangeError('Invalid search period.');
-  const filters = [gmailCategory(spec.gmailView), period && 'newer_than:' + period,
+  const filters = [gmailCategory(spec.gmailView),
+    spec.files === 'without' ? '-has:attachment' : ['prefer','required'].includes(spec.files) && 'has:attachment', period && 'newer_than:' + period,
     readState === 'read' ? 'is:read' : (unread || readState === 'unread') && 'is:unread'];
   if (sender && topic && spec.alternative) filters.push('(' + sender + ' OR (' + topic + '))');
   else filters.push(senders.length > 1 ? '(' + sender + ')' : sender, topic);
   return filters.filter(Boolean).join(' ');
+}
+
+// A pending search is a saved Gmail query. "Check those" after an unfinished
+// investigation means advance it. A numbered selection or a new filter still
+// goes through the planner. Do not reconstruct a cursor's query from a summary.
+export function resumeMail(text, plan, previous) {
+  if (!previous?.search || !previous.next?.gmail || !['answer','search','next','other','inbox','chat','clarify'].includes(plan.action)) return false;
+  const line = text.toLowerCase().trim().replace(/[!?.]+$/, '').replace(/^(?:(?:yes|ok|okay)[, ]+)?(?:(?:can|could|would) you )?(?:please )?/, '');
+  if (/^(?:keep (?:looking|digging|going|searching|checking)|continue(?: (?:searching|looking|checking))?|go on|(?:check|search|look through|review|read|try|show)(?: me)? (?:the )?(?:remaining|rest|others|next|more)(?: (?:ones|messages|matches|results|emails))?|more|next(?: page)?)$/.test(line)) return true;
+  if ((!previous.listed || previous.next.gmail.withoutFiles) && /^(?:(?:go ahead and )?(?:check|look (?:at|through)|review|try|search through|go through) (?:those|them)(?: too)?|yes(?: please)?)$/.test(line)) return true;
+  if (plan.number || mailWindow(text) || requestedView(text) || addresses(text).length ||
+      /\b(?:attachments?|attached|unread|unopened|opened|read only|instead|restart|start over|change|filter|only|from|about|including|without)\b/i.test(text)) return false;
+  return plan.action === 'next' || plan.continueMail;
+}
+
+export function fileFilter(text, plan) {
+  if (!/\b(?:attachments?|attached|files?|pdfs?|spreadsheets?|documents?)\b/i.test(text)) return;
+  if (/\b(?:regardless|with or without|ignore|forget|don't require|do not require)\b/i.test(text)) return 'clear';
+  if (plan.mailFiles !== 'none') return plan.mailFiles;
+  if (/\b(?:attachments?|attached)\b/i.test(text)) return /\b(?:think|might|maybe|probably|possibly|may have|not sure)\b/i.test(text) ? 'prefer' : 'required';
 }

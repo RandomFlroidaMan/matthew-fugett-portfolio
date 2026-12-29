@@ -54,7 +54,7 @@ async function setup(t) {
         if (flags.rejectModel === body.model) return Response.json({ error: { code:'model_not_found' } }, { status:404 });
         const input = JSON.parse(body.input);
         (flags.plans ||= []).push(input);
-        const plan = { action:'other', checks:[], senderMode:'none', refineMail:false, question:'', query:'', number:0, address:false, publicQuery:'', reply:'',
+        const plan = { action:'other', checks:[], senderMode:'none', refineMail:false, continueMail:false, mailFiles:'none', question:'', query:'', number:0, address:false, publicQuery:'', reply:'',
           watchSender:'', watchTopic:'', watchCase:'', unread:false, gmailView:'default', operation:'none', note:'', delayMinutes:0, localTime:'', city:'Tampa', tripMode:'plan', tripDate:'', tripArrival:'', resume:false, ...flags.plan?.(input) };
         return Response.json({ object:'response', status:'completed', model:body.model, output:[{ type:'message', role:'assistant',
           content:[{ type:'output_text', text:JSON.stringify(plan) }] }] });
@@ -1968,4 +1968,109 @@ test('an unavailable later page never turns into a definitive miss and the curso
   assert.match(result,/couldn’t verify.*more matches/);
   assert.doesNotMatch(result,/no matches/);
   assert.equal((await store.get('office_inbox')).data.next.gmail.token,'second-page');
+});
+
+test('an unfinished search advances on “please check those” even if the planner repeats its old sender and topic', async t => {
+  const {flags,sequence,send,calls,store} = await agentFixture(t);
+  const pages = [], opened = [];
+  const question = 'Which message has the original setup?';
+  sequence.push({action:'search', senderMode:'fromOr', mailFiles:'prefer', question, query:'Work AI'},
+    {action:'search', refineMail:true, senderMode:'previousOr', query:'Work AI', mailFiles:'prefer',
+      gmailView:'all',question:'What do those say?', unread:true});
+  flags.answer = 'NONE';
+  flags.list = p => {
+    pages.push(p);
+    const index = Number(p.get('pageToken') || 0);
+    const messages = Array.from({length: index%3 === 2 ? 2 : 3}, (_,i)=>({id:'a' + index + i}));
+    if (index === 3) messages.unshift({id:'a00'});
+    return {messages,nextPageToken:String(index+1)};
+  };
+  flags.override = url => {
+    if (url.searchParams.get('format') !== 'full') return;
+    const id = url.pathname.split('/').at(-1);
+    opened.push(id);
+    if (id === 'a11' || id === 'a41') return new Response('',{status:404});
+    return Response.json({id,labelIds:['INBOX'],internalDate:String(Date.UTC(2026,10,10)),
+      payload:{mimeType:'multipart/mixed',parts:[
+        {mimeType:'text/plain',body:{data:Buffer.from('x'.repeat(12000)+' Work AI discussion').toString('base64url')}},
+        {filename:'sample-' + id + '.pdf',mimeType:'application/pdf',body:{attachmentId:'do-not-download'}}
+      ]}});
+  };
+  const first = await send('Check back 4 months in Primary for emails from team@example.org or about Work AI. Open and unopened. It might have an attachment.');
+  assert.match(first,/sample-a00\.pdf/);
+  assert.match(first,/more matches/);
+  const second = await send('Please check those');
+  assert.match(second,/7 more this time, 14 in total/);
+  assert.match(second,/sample-a30\.pdf/);
+  assert.doesNotMatch(second,/sample-a00/);
+  assert.equal(new Set(opened).size,16);
+  assert.equal(opened.length,16);
+  assert.equal(new Set(pages.map(p=>p.get('q'))).size,1);
+  assert.match(pages[0].get('q'),/^category:primary has:attachment newer_than:4m .*from:team@example.org OR .*"Work" "AI"/);
+  assert.deepEqual(pages.map(p=>p.get('pageToken')),[null,'1','2','3','4','5']);
+  assert.ok(pages.every(p=>p.get('labelIds')==='INBOX'));
+  assert.equal(flags.summaryInputs.at(-1).question,question);
+  assert.match(flags.summaryInputs.at(-1).messages[0].text,/Work AI discussion/);
+  assert.equal((await store.get('office_inbox')).data.progress.checked,14);
+  assert.equal((await store.get('office_inbox')).data.next.gmail.token,'6');
+  assert.ok(calls.every(c=>c.method==='GET' && !c.url.pathname.includes('/attachments/')));
+  assert.doesNotMatch(JSON.stringify(flags.summaryInputs),/do-not-download/);
+});
+
+test('uncertain attachment clue refines a prior search, ranks real filenames and binds a read to the displayed message',async t=>{
+  const {flags,sequence,send,calls,store} = await agentFixture(t);
+  sequence.push({action:'search',senderMode:'fromOr',query:'training notes'},
+    {action:'answer',query:'attachment',refineMail:true}, {action:'answer',number:1,question:'What does the email say?'});
+  flags.list = p => p.get('q').includes('has:attachment') ? {messages:[{id:'a1'},{id:'a2'}]} :
+    {messages:[{id:'a0'}],nextPageToken:'old'};
+  flags.override = url => {
+    if(url.searchParams.get('format')!=='full') return;
+    const id = url.pathname.split('/').at(-1);
+    return Response.json({id,internalDate:String(Date.UTC(2026,10,10)),labelIds:['INBOX'],payload:{
+      mimeType:'multipart/mixed',parts:[
+        {mimeType:'multipart/related',parts:[
+          {mimeType:'image/png',filename:'logo.png',headers:[{name:'Content-Disposition',value:'inline'}]},
+          {mimeType:'application/pdf',filename:id==='a2'?'training notes.pdf':'other.pdf',body:{attachmentId:'asset'}}
+        ]},
+        {mimeType:'text/plain',body:{data:Buffer.from('See the materials').toString('base64url')}}
+      ]
+    }});
+  };
+  await send('Show emails from team@example.org or about training notes in Primary over the past 4 months');
+  const result = await send('Not sure the subject or anything like that. But it would have had some kind of attachment I think.');
+  assert.match(result,/1\. Nov 9, 2026.*training notes\.pdf/);
+  assert.doesNotMatch(result,/logo.png|asset/);
+  const pages=calls.filter(c=>c.url.pathname.endsWith('/messages')).map(c=>c.url.searchParams);
+  assert.match(pages[1].get('q'),/has:attachment newer_than:4m .*from:team@example.org OR .*"training" "notes"/);
+  assert.equal(pages[1].get('pageToken'),null);
+  assert.equal((await store.get('office_inbox')).data.rows[0].id,'a2');
+  flags.review=()=>({action:'answer',answer:'The email says to see the materials.',support:['See the materials']});
+  await send('Read the first one');
+  assert.ok(calls.at(-1).url.pathname.endsWith('/a2'));
+});
+
+test('tentative file search checks mail without attachments if needed, explicit file requirement never does',async t=>{
+  const {flags,sequence,send,calls} = await agentFixture(t);
+  sequence.push({action:'search',query:'itinerary',mailFiles:'prefer'},{action:'search',query:'itinerary',mailFiles:'required'});
+  flags.list=p=>p.get('q').includes('-has:attachment') ? {messages:[{id:'a1'}]} : {};
+  const first=await send('Find the itinerary. It might have an attachment.');
+  assert.match(first,/without attachments/);
+  const second=await send('Find only emails with attachments about the itinerary.');
+  assert.match(second,/no matches.*with attachments/);
+  const pages=calls.filter(c=>c.url.pathname.endsWith('/messages')).map(c=>c.url.searchParams.get('q'));
+  assert.deepEqual(pages.map(q=>q.includes('-has:attachment')),[false,true,false]);
+});
+
+test('failed first continuation keeps cursor, avoids falsifying progress, and resumes after retry', async t=>{
+  const {flags,sequence,send,store} = await agentFixture(t);
+  sequence.push({action:'search',query:'renewal',question:'When is it due?'},{action:'answer'},{action:'next'});
+  flags.answer='NONE';
+  flags.list=p=>({messages:[{id:'a'+(p.get('pageToken')||0)}],nextPageToken:String(Number(p.get('pageToken'))+1)});
+  await send('Find the renewal deadline in Gmail');
+  const saved=(await store.get('office_inbox')).data;
+  flags.override=url=>url.searchParams.has('pageToken') ? new Response('',{status:403}) : null;
+  assert.match(await send('Please check those'),/Gmail lookup failed/);
+  assert.deepEqual((await store.get('office_inbox')).data.next,saved.next);
+  flags.override=null;
+  assert.match(await send('Keep looking'),/3 more this time, 6 in total/);
 });

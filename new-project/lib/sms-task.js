@@ -34,7 +34,7 @@ function supported(step, messages, observations) {
   // A citation must literally occur in the result it supports. For combined
   // answers require evidence from each successful check, including Gmail.
   const sources = observations.filter(o => o.result).map(o => [o.result]);
-  if (messages.length) sources.push(messages.flatMap(m => [m.subject, m.from, m.text]));
+  if (messages.length) sources.push(messages.flatMap(m => [m.subject, m.from, m.text, m.received || '', ...(m.files || [])]));
   const covers = (source, quote) => source.some(value => compact(value).includes(quote));
   const quotes = step.support.map(compact);
   if (!sources.length || !quotes.length ||
@@ -73,7 +73,7 @@ export async function runTask({ question, text, tools, permitted, mail, deadline
       if (page.reply) return page.reply;
       attempts.push(page.report);
       messages.push(...page.messages);
-      if (mail.list && page.report.found) break;
+      if (mail.list && (page.report.found || (!mail.canPage() && !mail.canRevise()))) break;
     }
     if (!await permitted()) return;
     if (Date.now() >= deadline) { failed = true; break; }
