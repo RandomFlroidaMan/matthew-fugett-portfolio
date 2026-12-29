@@ -11,6 +11,7 @@ export function gmailCategory(view = 'primary') {
 // Also support explicit scopes when the model is unavailable. A keyword in
 // the topic (e.g. "emails about software updates") should not select a tab.
 export function requestedView(text, planned) {
+  if (/\b(?:in|within|search|check) (?:my |the )?primary\b/i.test(text)) return 'primary';
   const scope = text.toLowerCase().split(/\b(?:for|about|mentioning|containing|regarding)\b/)[0];
   if (/\b(?:primary only|only (?:my )?primary|primary (?:tab|inbox))\b/.test(scope)) return 'primary';
   // A bare "my inbox" or a planner guess is not permission to broaden.
@@ -104,7 +105,45 @@ export function isWindowChange(text) {
   return !!mailWindow(text) && timeOnly.test(text.trim());
 }
 
+// A sender edit may use addresses typed by the owner and the saved search
+// filter. Never merge addresses from displayed matches or assistant replies.
+export function senderEdit(text, plan) {
+  const input = text.replace(/\s+/g,' ');
+  const supplied = addresses(input);
+  const noun = /\b(?:senders?|e-?mails?(?: address(?:es)?)?|address(?:es)?)\b/i;
+  const prior = /\b(?:those|these same|same|previous|original|earlier|prior|first)\b.{0,28}\b(?:addresses|senders|e-?mails?)\b|\b(?:addresses|senders|e-?mails?)\s+(?:that |which )?I (?:just )?(?:sent|gave|listed|shared|mentioned|provided)\b/i.test(input);
+  const add = supplied.length && (/\b(?:add|include|plus|also (?:use|check|from))\b/i.test(input) ||
+    ['add','onlyPreviousPlus'].includes(plan.senderEdit));
+  const only = /\b(?:only|solely|exclusively|just use|limit (?:it |this )?to|restrict (?:it |this )?to)\b/i.test(input) &&
+    !/\bonly (?:the )?(?:unread|read|unopened|opened|messages with|emails with|with attachments|in primary)\b/i.test(input);
+  if (plan.senderEdit === 'onlyThese' && supplied.length && !prior) return 'onlyThese';
+  if ((prior || add) && only) return 'onlyPrevious';
+  if (prior && add) return plan.senderEdit === 'onlyPreviousPlus' ? 'onlyPrevious' : 'add';
+  if (only && supplied.length && /\b(?:use|from|senders?|addresses?)\b/i.test(input)) return 'onlyThese';
+  if (plan.senderEdit === 'onlyPrevious' && (prior || noun.test(input))) return 'onlyPrevious';
+  if (add && (plan.refineMail || plan.senderEdit === 'add' || plan.senderEdit === 'onlyPreviousPlus')) {
+    return plan.senderEdit === 'onlyPreviousPlus' ? 'onlyPrevious' : 'add';
+  }
+}
+
+function editedSearch(text, edit, previous) {
+  const saved = previous?.search;
+  const old = edit === 'onlyThese' ? [] : saved?.senders || [];
+  const count = /\b(?:the |those |original |previous )?(one|two|three|four|five|six|\d+) (?:e-?mails? )?(?:addresses|senders)\b/i.exec(text)?.[1]?.toLowerCase();
+  if (edit !== 'onlyThese' && (!old.length || (count && old.length !== (Number(count) || counts.indexOf(count))))) {
+    return {ask:'Which earlier sender addresses should I include? I don’t have a matching saved list.'};
+  }
+  const senders = [...new Set([...old,...addresses(text)])];
+  if (!senders.length || senders.length > 6) return {ask:'Which one to six sender addresses should I use?'};
+  const keepTopic = edit === 'add';
+  return {prior:previous, senders, changed:true, edit,
+    period:mailWindow(text) || saved?.period, readState:bothStates.test(text) ? 'both' : saved?.readState || 'both',
+    query:keepTopic ? saved.query || '' : '', alternative:keepTopic && !!saved.alternative};
+}
+
 export function gmailFilters(text, plan, previous) {
+  const edit = senderEdit(text, plan);
+  if (edit) return editedSearch(text, edit, previous);
   const last = previous?.search;
   const window = mailWindow(text);
   const dateOnly = isWindowChange(text);
@@ -142,7 +181,7 @@ export function gmailFilters(text, plan, previous) {
     // Keep just the topic even if the planner repeated a sender or the request.
     const topic = /\b(?:and\/or|or|and)\s+(?:e-?mails?\s+|messages?\s+)?(?:pertaining to|about|regarding|related to|concerning|mentioning)\s+([^.!?\n]+)/i.exec(text);
     query = query.replace(emailPattern,' ').trim().replace(/^(?:from|or|and|about)(?:\s+|$)/i,'').trim();
-    if (topic && (!query || /\b(?:addresses|sender|months|unopened|pertaining|and\/or)\b/i.test(query))) query = topic[1].trim();
+    if (topic && (alternative || !query || /\b(?:addresses|sender|months|unopened|pertaining|and\/or)\b/i.test(query))) query = topic[1].split(/\s+(?:in (?:my )?primary|(?:for|within|over) the (?:last|past)|with (?:an? )?attachments?)\b/i)[0].trim();
     if (alternative && !query) return { ask:'Which topic should I search for alongside the sender?' };
   }
   return { prior, period, senders, alternative, readState, query, changed, dateOnly };

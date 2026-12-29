@@ -23,9 +23,16 @@ export function mailCandidate(row, evidence, spec) {
   const received = Number.isFinite(evidence.at) && Math.abs(evidence.at) <= 8640000000000000 ? date.format(evidence.at) : '';
   const terms = new Set(words(spec.query));
   const matches = text => [...new Set(words(text))].filter(word => terms.has(word)).length;
-  const sender = spec.senders?.some(email => row.from.toLowerCase().includes(email));
+  // A common word in an ad is weak evidence. Outside the requested sender
+  // group, require the topic together in one field, including joined spelling.
+  const topicMatch = !!spec.terms && [row.subject,...files,evidence.text].some(field => {
+    const phrase = ' ' + words(field).join(' ') + ' ';
+    const has = value => phrase.includes(' ' + words(value).join(' ') + ' ');
+    return spec.terms.variants.some(variant => has(variant.join(' '))) && spec.terms.extra.every(has);
+  });
+  const sender = row.exactSender;
   const score = (sender ? 3 : 0) + matches(row.subject) * 2 + matches(files.join(' ')) * 3 + (files.length ? 1 : 0);
-  return {row, received, files, score};
+  return {row, received, files, score, topicMatch};
 }
 
 export function candidateList(items) {

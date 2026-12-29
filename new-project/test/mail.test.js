@@ -54,7 +54,7 @@ async function setup(t) {
         if (flags.rejectModel === body.model) return Response.json({ error: { code:'model_not_found' } }, { status:404 });
         const input = JSON.parse(body.input);
         (flags.plans ||= []).push(input);
-        const plan = { action:'other', checks:[], senderMode:'none', refineMail:false, continueMail:false, mailFiles:'none', question:'', query:'', number:0, address:false, publicQuery:'', reply:'',
+        const plan = { action:'other', checks:[], senderEdit:'none', senderMode:'none', refineMail:false, continueMail:false, mailFiles:'none', question:'', query:'', number:0, address:false, publicQuery:'', reply:'',
           watchSender:'', watchTopic:'', watchCase:'', unread:false, gmailView:'default', operation:'none', note:'', delayMinutes:0, localTime:'', city:'Tampa', tripMode:'plan', tripDate:'', tripArrival:'', resume:false, ...flags.plan?.(input) };
         return Response.json({ object:'response', status:'completed', model:body.model, output:[{ type:'message', role:'assistant',
           content:[{ type:'output_text', text:JSON.stringify(plan) }] }] });
@@ -206,7 +206,7 @@ async function setup(t) {
     const metadata = flags.metadata?.get(messageId);
     if (metadata) return Response.json({ ...metadata, labelIds: batchLabels.get(messageId) || metadata.labelIds });
     return Response.json({ id: messageId, labelIds: batchLabels.get(messageId) || flags.ids, internalDate: '1700000000000',
-      payload: { mimeType: 'multipart/alternative', headers: [{ name: 'subject', value: 'Hello' }], parts: [
+      payload: { mimeType: 'multipart/alternative', headers: [{ name: 'subject', value: 'Hello' }, ...(flags.from ? [{name:'From',value:flags.from}] : [])], parts: [
         { mimeType: 'text/html', body: { data: Buffer.from('<img src="https://example.org">').toString('base64url') } },
         { mimeType: 'text/plain', body: { data: Buffer.from('Personal note').toString('base64url') } },
         { mimeType: 'text/plain', filename: 'private', body: { data: Buffer.from('Attachment').toString('base64url') } }
@@ -1857,6 +1857,7 @@ test('a failed upgrade keeps the old job and cancellation during migration canno
 
 test('SMS agent restarts a four-month search and keeps sender OR topic, Primary and both read states', async t => {
   const { flags, send, sequence, calls, store } = await agentFixture(t);
+  flags.from='team@example.org';
   const pages = [];
   flags.list = params => {
     pages.push(params);
@@ -1949,6 +1950,7 @@ test('SMS agent reports a bounded partial search and resumes after the exact las
 
 test('missing sender asks once and the owner reply resumes the same scoped task without a command',async t=>{
   const {flags,sequence,send,calls}=await agentFixture(t);
+  flags.from='team@example.org';
   sequence.push({action:'search',query:'launch',senderMode:'previousOr'},
     {action:'search',query:'launch',senderMode:'fromOr',resume:true});
   assert.match(await send('Search Primary for the past 4 months for mail from that sender or about launch.'),/Which sender address/);
@@ -1972,6 +1974,7 @@ test('an unavailable later page never turns into a definitive miss and the curso
 
 test('an unfinished search advances on “please check those” even if the planner repeats its old sender and topic', async t => {
   const {flags,sequence,send,calls,store} = await agentFixture(t);
+  flags.from='team@example.org';
   const pages = [], opened = [];
   const question = 'Which message has the original setup?';
   sequence.push({action:'search', senderMode:'fromOr', mailFiles:'prefer', question, query:'Work AI'},
@@ -2019,6 +2022,7 @@ test('an unfinished search advances on “please check those” even if the plan
 
 test('uncertain attachment clue refines a prior search, ranks real filenames and binds a read to the displayed message',async t=>{
   const {flags,sequence,send,calls,store} = await agentFixture(t);
+  flags.from='team@example.org';
   sequence.push({action:'search',senderMode:'fromOr',query:'training notes'},
     {action:'answer',query:'attachment',refineMail:true}, {action:'answer',number:1,question:'What does the email say?'});
   flags.list = p => p.get('q').includes('has:attachment') ? {messages:[{id:'a1'},{id:'a2'}]} :
@@ -2073,4 +2077,120 @@ test('failed first continuation keeps cursor, avoids falsifying progress, and re
   assert.deepEqual((await store.get('office_inbox')).data.next,saved.next);
   flags.override=null;
   assert.match(await send('Keep looking'),/3 more this time, 6 in total/);
+});
+
+test('empty Gmail sender-only result is a valid miss, including when a file is optional',async t=>{
+  const {flags,sequence,send,calls}=await agentFixture(t);
+  flags.list=()=>({});
+  sequence.push({action:'search',senderMode:'from'}, {action:'search',senderMode:'from',mailFiles:'prefer'});
+  assert.match(await send('Show mail from pat@example.org'),/no matches in Primary/i);
+  assert.match(await send('Show mail from pat@example.org. I think it had an attachment.'),/no matches in Primary/i);
+  assert.deepEqual(calls.filter(c=>c.url.pathname.endsWith('/messages')).map(c=>c.url.searchParams.get('q')),[
+    'category:primary from:pat@example.org -in:drafts',
+    'category:primary has:attachment from:pat@example.org -in:drafts',
+    'category:primary -has:attachment from:pat@example.org -in:drafts'
+  ]);
+});
+
+test('SMS narrows an OR search to exactly the prior three senders plus two, even with misleading planner output',async t=>{
+  const {flags,sequence,send,calls,store}=await agentFixture(t);
+  const senders=['a@example.org','b@example.org','c@example.org','d@example.org','e@example.org'];
+  const pages=[];
+  flags.list=p=>{
+    pages.push(p);
+    if (pages.length === 1) return {messages:[{id:'ad'},{id:'first'}],nextPageToken:'old'};
+    if (!p.get('q').includes('from:e@example.org')) return {};
+    if (p.get('q').includes(' has:attachment')) return {};
+    return {messages:[{id:'ad'},{id:'lookalike'},{id:'first'},{id:'last'}]};
+  };
+  const from={ad:'"a@example.org" <ads@example.net>',lookalike:'extra@example.org',first:'A <A@EXAMPLE.ORG>',last:'E <e@example.org>'};
+  flags.override=url=>{
+    if (!url.searchParams.has('format')) return;
+    const id=url.pathname.split('/').at(-1);
+    const real=['first','last'].includes(id);
+    return Response.json({id,labelIds:['INBOX'],payload:{headers:[{name:'From',value:from[id]},
+      {name:'Subject',value:real?'Team notes '+id:'AI typing device at work'}],
+      mimeType:'text/plain',body:{data:Buffer.from(real?'Setup notes':'AI accessories that work.').toString('base64url')}}});
+  };
+  sequence.push({action:'search',query:'Work AI',senderMode:'fromOr',mailFiles:'prefer',question:'Find the setup message.'},
+    {action:'search',query:'Work AI',senderMode:'previousOr',refineMail:false,unread:true,gmailView:'all',continueMail:true});
+  flags.answer='NONE';
+  const first=await send('Check Primary for the last four months for emails from A@example.org\nB@example.org\nC@example.org and/or emails pertaining to Work AI. Open and unopened. It might have an attachment.');
+  const result=await send('Those are ads. Please use only the three emails addresses I sent, and add D@example.org and E@example.org.');
+  assert.doesNotMatch(result,/lookup failed|AI typing|ads@example|extra@example/);
+  assert.match(result,/Team notes first/);
+  assert.match(result,/Team notes last/);
+  assert.doesNotMatch(first,/AI typing|ads@example/);
+  const search=(await store.get('office_inbox')).data.search;
+  assert.deepEqual(search.senders,senders);
+  assert.equal(search.readState,'both');
+  assert.equal(search.period,'4m');
+  assert.equal(search.gmailView,'primary');
+  assert.equal(search.query,'');
+  assert.equal(search.alternative,false);
+  const strictPages=pages.filter(p=>p.get('q').includes('from:e@example.org'));
+  assert.equal(strictPages.length,2);
+  for(const p of strictPages){
+    assert.equal(p.get('pageToken'),null);
+    assert.equal(p.get('labelIds'),'INBOX');
+    assert.equal(p.get('q').split(' newer_than:')[1],'4m ('+senders.map(a=>'from:'+a).join(' OR ')+') -in:drafts');
+  }
+  assert.deepEqual(calls.filter(c=>c.url.searchParams.get('format')==='full').slice(-2).map(c=>c.url.pathname.split('/').at(-1)),['first','last']);
+  assert.ok(calls.every(c=>c.method==='GET' && c.url.hostname==='gmail.googleapis.com'));
+  assert.equal(flags.web,undefined);
+});
+
+test('sender OR topic keeps real phrase hits, drops scattered ad words and then enforces only the sender list',async t=>{
+  const {flags,sequence,send,calls}=await agentFixture(t);
+  sequence.push({action:'search',senderMode:'fromOr',query:'AI'},
+    {action:'search',senderEdit:'onlyPrevious',senderMode:'previousOr',query:'Work AI'});
+  flags.list=()=>({messages:[{id:'ads'},{id:'topic'},{id:'known'}]});
+  flags.override=url=>{
+    if (!url.searchParams.has('format')) return;
+    const id=url.pathname.split('/').at(-1);
+    const subject={ads:'Make AI work harder',topic:'Project launch',known:'Welcome'}[id];
+    const from=id==='known'?'Team <TEAM@example.org>':'External <external@example.com>';
+    return Response.json({id,labelIds:['INBOX'],snippet:id==='topic'?'Work AI kickoff':'An attachment',
+      payload:{headers:[{name:'Subject',value:subject},{name:'From',value:from}]}});
+  };
+  const first=await send('Find mail from team@example.org or about Work AI');
+  assert.match(first,/Project launch/);
+  assert.match(first,/Welcome/);
+  assert.doesNotMatch(first,/harder/);
+  const before=calls.length;
+  const second=await send('Only use the previous senders');
+  assert.match(second,/Welcome/);
+  assert.doesNotMatch(second,/Project launch|harder|External/);
+  assert.equal(calls[before].url.searchParams.get('q'),'category:primary from:team@example.org -in:drafts');
+  assert.ok(calls.slice(before).every(c=>c.url.searchParams.get('format')!=='full'));
+});
+
+test('SMS refuses to silently search a partial address list after expiry',async t=>{
+  const {flags,sequence,send,calls,store}=await agentFixture(t);
+  flags.from='team@example.org';
+  sequence.push({action:'search',senderMode:'from'}, {action:'search',senderMode:'previous',senderEdit:'onlyPreviousPlus'});
+  await send('Find emails from team@example.org');
+  const before=calls.length;
+  for(const key of ['agent_dialog','office_inbox']){
+    const record=await store.get(key);
+    await store.put(key,{...record.data,at:Date.now()-16*60000},record.revision);
+  }
+  assert.match(await send('Use only the previous addresses and add jo@example.org'),/earlier sender addresses/);
+  assert.equal(calls.length,before);
+  assert.equal(flags.plans.at(-1).context.matches,undefined);
+});
+
+test('sender additions deduplicate case-insensitively, replacements drop old addresses and reset the cursor',async t=>{
+  const {flags,sequence,send,calls,store}=await agentFixture(t);
+  flags.from='team@example.org';
+  flags.list=()=>({messages:[{id:'ab1'}],nextPageToken:'next'});
+  sequence.push({action:'search',senderMode:'from'}, {action:'search',senderEdit:'add'},
+    {action:'search',senderEdit:'onlyThese',senderMode:'from'});
+  await send('Show emails from team@example.org for the last four months');
+  await send('Add TEAM@example.org and second@example.org too');
+  assert.deepEqual((await store.get('office_inbox')).data.search.senders,['team@example.org','second@example.org']);
+  flags.from='third@example.org';
+  await send('Now use only third@example.org');
+  assert.deepEqual((await store.get('office_inbox')).data.search.senders,['third@example.org']);
+  assert.ok(calls.filter(c=>c.url.pathname.endsWith('/messages')).every(c=>!c.url.searchParams.has('pageToken')));
 });

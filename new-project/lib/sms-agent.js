@@ -5,7 +5,7 @@ import { commuteText } from './commute.js';
 import { connection, gmailEvidence, MailError, smsInbox, smsSearch } from './mail.js';
 import { runTask, readTools } from './sms-task.js';
 import { mailCandidate, candidateList, mailExcerpt } from './mail-candidates.js';
-import { resumeMail, fileFilter, gmailFilters, isWindowChange, gmailViewName, requestedView, searchRequest, searchTerms } from './mail-search.js';
+import { senderEdit, resumeMail, fileFilter, gmailFilters, isWindowChange, gmailViewName, requestedView, searchRequest, searchTerms } from './mail-search.js';
 import { officeSettings, safeRow, secretTopic } from './office.js';
 import { change } from './private.js';
 import { smsScope } from './projects.js';
@@ -70,23 +70,26 @@ async function lookup(plan, text, previous, ownerTexts, { config, store, enrollm
   const { prior, period, senders = [], alternative, readState } = filters;
   const last = prior?.search;
   const next = plan.action === 'next';
-  const requested = resume ? undefined : requestedView(text, plan.gmailView);
+  const requested = resume ? undefined : requestedView(text, filters.edit ? undefined : plan.gmailView);
   const gmailView = requested || last?.gmailView || 'primary';
-  const files = fileMode === 'clear' ? undefined : fileMode || last?.files;
+  const inheritedFiles = filters.edit && last?.files === 'without' ? 'prefer' : last?.files;
+  const files = fileMode === 'clear' ? undefined : fileMode || inheritedFiles;
   const changed = filters.changed || (!!prior && !!requested && requested !== last?.gmailView) || !!fileMode;
   const reuse = plan.action === 'answer' && !changed;
   let cursor = next && !changed ? prior?.next?.gmail : undefined;
   const literal = searchRequest(text);
   if (literal?.account === 'microsoft') return 'Microsoft mail is paused. Should I check Gmail instead?';
   const folder = reuse ? prior?.folder : gmailView === 'all' ? 'all' : 'inbox';
-  const clueOnly = fileClue && !/\b(?:from|about|pertaining to|regarding|mentioning)\b/i.test(text);
+  const clueOnly = !filters.edit && fileClue && !/\b(?:from|about|pertaining to|regarding|mentioning)\b/i.test(text);
   const query = clueOnly ? last.query : filters.query ?? (senders.length ? '' : literal?.query || '');
   const browse = !query && !senders.length && (!!files || plan.action === 'inbox' || last?.browse);
   const viewName = gmailViewName(gmailView);
-  const goal = filters.dateOnly || resume || clueOnly ? last?.question || '' : plan.question || last?.question || '';
-  const address = plan.address || !!last?.address || !!literal?.address;
-  const spec = cursor ? {...last} : { gmailView, browse:!!browse, query, terms:query && searchTerms(query), address, question:goal, folder,
+  const keepGoal = filters.dateOnly || resume || clueOnly;
+  const goal = keepGoal ? last?.question || '' : plan.question || (filters.edit ? '' : last?.question || '');
+  const address = !filters.edit && (plan.address || !!last?.address || !!literal?.address);
+  const spec = cursor ? {...last} : { gmailView, browse:!!browse, query, terms:query ? searchTerms(query) : undefined, address, question:goal, folder,
     unread:readState === 'unread', readState, period, senders, alternative:clueOnly ? last.alternative : alternative, files, account:'gmail' };
+  const verifyTopic = !!(spec.alternative && spec.senders?.length && spec.terms);
   const number = next || (changed && prior) ? 0 : plan.number;
   const selected = number ? number - 1 : reuse ? prior?.selected : undefined;
   const list = !goal && !address && !number && !reuse && !tools.size;
@@ -110,7 +113,7 @@ async function lookup(plan, text, previous, ownerTexts, { config, store, enrollm
     [last?.query, literal?.query, query, goal].join(' '))?.[1];
   const canPage = () => !!cursor && pages < 3 && selected == null && !reuse;
   const canRevise = proposal => {
-    if (spec.files || revised || !spec.terms || reuse || selected != null || pages >= 3 || cursor) return false;
+    if (spec.files || verifyTopic || revised || !spec.terms || reuse || selected != null || pages >= 3 || cursor) return false;
     const words = value => value.toLowerCase().match(/[\p{L}\p{N}]+/gu) || [];
     const allowed = words(spec.query);
     if (proposal === undefined) return allowed.length > 1;
@@ -139,7 +142,12 @@ async function lookup(plan, text, previous, ownerTexts, { config, store, enrollm
         cursor = prior.next?.gmail;
       } else {
         // A failed continuation must not throw away the last working cursor.
-        if (pages === 1 && !continuing) await change(store, 'office_inbox', () => ({}), ttl);
+        if (pages === 1 && !continuing) {
+          // Invalidate old numbers immediately. Keep the requested filters for
+          // follow-ups if the first Gmail request fails.
+          await change(store, 'office_inbox', () => ({enrollment, at:Date.now(), scope, folder,
+            link:mailbox, rows:[], listed:false, search:spec, next:{}}), ttl);
+        }
         const pageCursor = cursor?.withoutFiles ? undefined : cursor;
         if (cursor?.withoutFiles) spec.files = 'without';
         const page = spec.browse && !period && !spec.files && readState !== 'read' ?
@@ -150,7 +158,7 @@ async function lookup(plan, text, previous, ownerTexts, { config, store, enrollm
         for (const row of page.messages) {
           if (seen.has(row.id)) continue;
           seen.add(row.id);
-          rows.push({ ...safeRow(row), name:'gmail', link:page.link });
+          rows.push({ ...safeRow(row), exactSender:row.exactSender, name:'gmail', link:page.link });
         }
         // A tentative attachment clue changes ordering, not eligibility. The
         // second pass is disjoint, with the same sender, date and tab.
@@ -161,25 +169,33 @@ async function lookup(plan, text, previous, ownerTexts, { config, store, enrollm
       const messages = [];
       const report = { query:spec.query, senders, alternative:spec.alternative, period, readState, view:viewName,
         files:spec.files, found:rows.length, more:!!cursor, unavailable:missing, revised };
-      if (rows.length && (!list || spec.files)) {
+      if (rows.length && (!list || spec.files || verifyTopic)) {
         if (selected != null && !rows[selected]) return {reply:'Which message did you mean?'};
         const targets = selected == null ? rows : [rows[selected]];
         const eligible = targets.filter(r => !secretTopic.test(r.subject));
         if (!eligible.length && selected != null) return {reply:'These look like security messages. Open them directly in Gmail.'};
         if (!await permitted()) return;
         const opened = eligible.length ? await gmailEvidence(config, store, eligible, folder) : [];
+        const accepted = [];
+        let unrelated = 0;
         for (const [i, result] of opened.entries()) {
           const value = result.value;
           if (!value || secretTopic.test(value.text) || value.files.some(name => secretTopic.test(name))) continue;
           const row = eligible[i];
           const item = mailCandidate(row, value, spec);
+          if (verifyTopic && !row.exactSender && !item.topicMatch) {
+            unrelated++;
+            continue;
+          }
+          accepted.push(row);
           candidates.push(item);
           truncated ||= value.text.length > 10000;
           messages.push({subject:row.subject, from:row.from, received:item.received, files:item.files,
             text:mailExcerpt(value.text, spec.query)});
         }
-        missing += targets.length - messages.length;
-        if (list) report.found = messages.length;
+        missing += targets.length - messages.length - unrelated;
+        if (list || verifyTopic) report.found = messages.length;
+        if (verifyTopic && !reuse) rows = accepted;
       }
       if (!await permitted()) return;
       if (!reuse) {
@@ -189,7 +205,7 @@ async function lookup(plan, text, previous, ownerTexts, { config, store, enrollm
       }
       const at = Date.now();
       await change(store, 'office_inbox', () => ({
-        enrollment, at, scope, rows, folder, selected, listed:reuse ? prior.listed : list && !spec.files,
+        enrollment, at, scope, link:mailbox, rows, folder, selected, listed:reuse ? prior.listed : list && !spec.files && !verifyTopic,
         seen:reuse ? prior.seen : [...seen].slice(-96), progress,
         search:reuse ? last : spec, next:cursor ? { gmail:cursor } : {}
       }), ttl);
@@ -209,14 +225,15 @@ async function lookup(plan, text, previous, ownerTexts, { config, store, enrollm
       const limits = status + remaining;
       const broader = revised ? ' I also tried fewer keywords.' : '';
       const context = spec.files === 'without' ? ' · without attachments' : spec.files ? ' · with attachments' : '';
-      const header = 'Gmail · ' + viewName + range + context + position + (revised ? ' · broader matches' : '');
-      if (list && !spec.files && rows.length) return header + '\n' +
+      const senderScope = senders.length && !spec.alternative ? ' · ' + senders.length + (senders.length === 1 ? ' sender' : ' senders') + ' only' : '';
+      const header = 'Gmail · ' + viewName + range + senderScope + context + position + (revised ? ' · broader matches' : '');
+      if (list && !spec.files && !verifyTopic && rows.length) return header + '\n' +
         rows.map((r,i) => (i+1) + '. ' + r.subject + (r.from ? ' · ' + r.from : '')).join('\n') + limits;
       if (answer) return answer + broader + portion + limits;
       // If a fact couldn't be proven, give the owner actual leads. Preserve
       // numbering even when the strongest candidate came from an earlier page.
       if (!reuse && selected == null && !address && candidates.length && (spec.files || !clarification)) {
-        const options = candidates.filter(item => spec.files || item.score >= 2)
+        const options = candidates.filter(item => spec.files || item.topicMatch || item.score >= 2)
           .sort((a,b) => b.score - a.score).slice(0, list ? 5 : 3);
         if (options.length) {
           const saved = await change(store, 'office_inbox', old => old?.enrollment === enrollment && old.scope === scope &&
@@ -237,7 +254,7 @@ async function lookup(plan, text, previous, ownerTexts, { config, store, enrollm
         (messages.length === 1 ? 'message' : 'messages') + ' I checked.';
       else if (missing) outcome = 'Gmail found matches but I couldn’t inspect their contents.';
       else if (cursor || !attempts.length) outcome = 'I haven’t finished checking ' + viewName + '.';
-      else outcome = (next && !changed ? 'I found no new matches in ' : 'I found no matches in ') + viewName + range + context + '.';
+      else outcome = (next && !changed ? 'I found no new matches in ' : 'I found no matches in ') + viewName + range + senderScope + context + '.';
       outcome += broader + portion + limits;
       if (Date.now() >= deadline || plan.checks.includes('web')) return outcome;
       return fallback({ ...plan, address }, ownerTexts, outcome, permitted);
@@ -260,6 +277,7 @@ export async function conversation(text, env) {
   const turns = data?.scope === scope.key && data.gmail === enabled && data.mailbox === mailbox ?
     recent(data, enrollment, Date.now(), data.privateTurn ? ttl : daySeconds) : [];
   const previous = mailbox && fresh(inbox, enrollment) && (!inbox.scope || inbox.scope === scope.key) &&
+    (!inbox.link || inbox.link === mailbox) &&
     inbox.rows?.every(r => (r.name || inbox.name) === 'gmail' && (r.link || inbox.link) === mailbox) ? inbox : undefined;
   let mailPending = false, lastMail = false, pending = 0, privateTurn = true, commuteReply = false;
   const waiting = turns.length ? data.pending || 0 : 0;
@@ -278,7 +296,12 @@ export async function conversation(text, env) {
   async function run(explicitWatch) {
     const plan = await planTurn(text, history);
     const active = previous?.search && data?.lastMail && turns.length;
-    plan.continueMail = !!active && resumeMail(text, plan, previous);
+    const edit = senderEdit(text, plan);
+    if (edit && ['answer','search','next','inbox','clarify','chat','other'].includes(plan.action) &&
+        (active || plan.action === 'search' || plan.action === 'next')) {
+      Object.assign(plan,{action:'search',refineMail:true,checks:[],publicQuery:'',number:0,resume:false});
+    }
+    plan.continueMail = !edit && !!active && resumeMail(text, plan, previous);
     if (plan.continueMail) {
       Object.assign(plan,{action:'next', checks:[], number:0, publicQuery:'', address:!!previous.search.address, resume:false});
     }

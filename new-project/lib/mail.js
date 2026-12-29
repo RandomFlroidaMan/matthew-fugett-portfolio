@@ -637,12 +637,20 @@ export async function smsSearch(config, store, name, spec, limit, cursor) {
           '?format=metadata&metadataHeaders=Subject&metadataHeaders=From&fields=id,labelIds,payload(headers)', access);
         if (msg.id !== id) throw new MailError('Gmail could not verify the selected message.');
         checkSource(msg, folder === 'all' ? 'all' : 'INBOX');
-        return gmailRow(msg);
+        const row = gmailRow(msg);
+        if (!spec.senders?.length) return row;
+        // Inspect the original From header before SMS truncation. A display
+        // name or a substring match is not proof of a matching mailbox.
+        const email = senderAddress(msg);
+        if (!email) throw new MailError('Gmail did not return a usable sender.');
+        const exactSender = spec.senders.includes(email);
+        if (!exactSender && !(spec.alternative && spec.terms)) return null;
+        return { ...row, exactSender };
       }));
       // One inaccessible message must not erase other matches. Keep unreadable
       // references out of the numbered list used by subsequent filing commands.
-      const messages = headers.filter(item => item.status === 'fulfilled').map(item => item.value);
-      const missingHeaders = headers.length - messages.length;
+      const messages = headers.filter(item => item.status === 'fulfilled' && item.value).map(item => item.value);
+      const missingHeaders = headers.filter(item => item.status === 'rejected').length;
       return { messages, missingHeaders, next: next(token), broad, link };
     }
     const query = providerQuery(terms, false, unread, broad);
@@ -662,7 +670,7 @@ export async function smsSearch(config, store, name, spec, limit, cursor) {
     return { messages, next: next(token), broad, link };
   }
   const result = await page(cursor?.broad || false);
-  if (!cursor && !result.messages.length && !result.missingHeaders && !result.next && terms?.extra.length && !spec.senders?.length && !spec.period && !spec.files) return page(true);
+  if (!cursor && !result.messages.length && !result.missingHeaders && !result.next && terms?.extra?.length && !spec.senders?.length && !spec.period && !spec.files) return page(true);
   return result;
 }
 
