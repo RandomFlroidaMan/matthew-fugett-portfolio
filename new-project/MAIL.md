@@ -51,7 +51,9 @@ Gmail texts default to Primary in the inbox, including recent mail, unread mail 
 
 Ask naturally. “Check Promotions” selects that tab. “Check all inbox tabs” includes other categories but stays in the inbox. “Search all mail for my flight” also includes archived and sent messages and excludes spam, drafts and Trash. The dashboard’s inbox, filing labels and cleanup tools still cover their original scopes. Microsoft mail remains paused until explicitly re-enabled.
 
-AEGIS can keep the original question across clarifications and corrections. It can open up to five candidates on a page, compare up to 10,000 characters per email and look for additional results if you reject the first matches. It does not open attachments. The encrypted conversation that includes mail expires after 15 minutes of inactivity. FORGET clears current references and recent SMS context.
+AEGIS keeps your original question across clarifications and corrections. Try “Search Primary for mail from team@example.org or about the launch in the past four months, read and unread.” A follow-up such as “Check back six months” restarts the search with a new Gmail date filter. If the sender is unclear, AEGIS asks for the address.
+
+Lists show up to five messages at a time. For a question, AEGIS can automatically inspect up to three pages of five messages per text, try fewer search words once and compare up to 10,000 characters per email. Gmail searches its index across the requested period. AEGIS can read text from HTML-only messages but skips attachments. It reports unfinished searches and you can ask it to keep looking. The encrypted conversation that includes mail expires after 15 minutes of inactivity. FORGET clears current references and recent SMS context.
 
 For a public business address, AEGIS looks for a literal passage and checks a requested highway number. When email does not establish the address, it can try a separate public web search using keywords from your texts. AEGIS identifies the source and reports a failed lookup separately from a search with no results. Ask for Gmail only to keep a search in your mailbox.
 

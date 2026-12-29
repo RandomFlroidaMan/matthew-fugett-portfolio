@@ -80,3 +80,85 @@ export function refinement(text) {
   const filter = /^(?:only (?:show )?(?:the )?(?:ones|emails|those) (?:with|about|mentioning|from)|narrow (?:it|that|those) (?:down )?to|filter (?:by|for)) (.+)$/i.exec(line);
   if (filter) return { filter: filter[1] };
 }
+
+// These filters are application-owned. Model search terms never become Gmail
+// operators. A new time or read filter starts a new cursor, even on "next".
+const counts = ['zero','one','two','three','four','five','six','seven','eight','nine','ten','eleven','twelve'];
+export function mailWindow(text) {
+  const match = /\b(?:back|past|last|previous|within|over|for|through)\s+(?:the\s+)?(\d+|[a-z]+)\s*(days?|weeks?|months?|years?)\b|\b(\d+|[a-z]+)\s*(days?|weeks?|months?|years?)\s+(?:back|ago)\b/i.exec(text);
+  if (!match) return;
+  const raw = (match[1] || match[3]).toLowerCase();
+  const n = /^\d+$/.test(raw) ? Number(raw) : counts.indexOf(raw);
+  if (n < 1 || n > 3650) return;
+  const unit = (match[2] || match[4])[0].toLowerCase();
+  return unit === 'w' ? n * 7 + 'd' : n + unit;
+}
+
+const emailPattern = /[a-z0-9_+%-]+(?:\.[a-z0-9_+%-]+)*@[a-z0-9-]+(?:\.[a-z0-9-]+)+/gi;
+const addresses = text => [...new Set((text?.toLowerCase().match(emailPattern) || []))];
+const bothStates = /\b(?:read|unread|opened|open|unopened)\s*(?:,?\s*(?:and|or|&|\/|and\/or)\s*)+(?:unread|read|unopened|opened|open)\b/i;
+const priorSender = /\b(?:those|that|same|these|previous|earlier|their|this)\s+(?:e-?mail\s+)?(?:address(?:es)?|senders?)\b|\bfrom (?:them|him|her)\b/i;
+const timeOnly = /^(?:please\s+)?(?:(?:check|search|look|go|try|extend|how about|what about|and|further|the|past|last|previous|within|over|for|back|through|to|in|my|primary|inbox|gmail)\s+)+\w+\s*(?:days?|weeks?|months?|years?)(?: back| ago)?(?: in (?:my )?(?:primary|inbox|gmail))?[.!?]*$/i;
+
+export function isWindowChange(text) {
+  return !!mailWindow(text) && timeOnly.test(text.trim());
+}
+
+export function gmailFilters(text, plan, previous) {
+  const last = previous?.search;
+  const window = mailWindow(text);
+  const dateOnly = isWindowChange(text);
+  const refer = !dateOnly && (priorSender.test(text) || plan.senderMode.startsWith('previous'));
+  const explicit = addresses(text);
+  const from = explicit.length && (refer || /\bfrom\b/i.test(text) || plan.senderMode.startsWith('from'));
+  const refine = dateOnly || refer || plan.refineMail || ['next','answer'].includes(plan.action);
+  const prior = refine ? previous : undefined;
+  const previousSpec = prior?.search;
+  const both = bothStates.test(text);
+  const state = both ? 'both' : /\b(?:only (?:the )?)?(?:unread|unopened)\b/i.test(text) ? 'unread' :
+    /\b(?:already (?:read|opened)|(?:read|opened) only|only (?:the )?(?:read|opened))\b/i.test(text) ? 'read' : undefined;
+  const readState = state || previousSpec?.readState || (previousSpec?.unread || plan.unread ? 'unread' : 'both');
+  const period = window || previousSpec?.period;
+  const changed = !!window || !!state || !!from || refer || (plan.refineMail && plan.action === 'search');
+  const keep = dateOnly || (!from && !refer && ['next','answer'].includes(plan.action)) ||
+    (!!prior && !from && !refer && !plan.query.trim());
+  let senders = previousSpec?.senders || [];
+  if (from) senders = explicit;
+  else if (refer) {
+    if (!senders.length) senders = addresses(last?.query);
+    if (!senders.length && previous?.rows?.length) {
+      const rows = previous.selected == null ? previous.rows : [previous.rows[previous.selected]];
+      const options = addresses(rows.map(row => row?.from).join(' '));
+      if (options.length === 1 && rows.every(row => addresses(row?.from).length === 1)) senders = options;
+    }
+    if (!senders.length) return { ask:'Which sender address should I use? I don’t have a clear match for that sender.' };
+  }
+  if (senders.length > 6) return { ask:'Which six sender addresses should I check first?' };
+  if (dateOnly && !last) return { ask:'What sender or topic should I check for that time period?' };
+  const either = senders.length && (/\b(?:and\/or|or)\s+(?:(?:e-?mails?|messages?)\s+)?(?:pertaining to|about|regarding|related to|concerning|mentioning)\b/i.test(text) || plan.senderMode.endsWith('Or'));
+  const alternative = keep ? previousSpec?.alternative : !!either;
+  let query = keep ? previousSpec?.query : plan.query.trim();
+  if (!keep && senders.length) {
+    // Keep just the topic even if the planner repeated a sender or the request.
+    const topic = /\b(?:and\/or|or|and)\s+(?:e-?mails?\s+|messages?\s+)?(?:pertaining to|about|regarding|related to|concerning|mentioning)\s+([^.!?\n]+)/i.exec(text);
+    query = query.replace(emailPattern,' ').trim().replace(/^(?:from|or|and|about)(?:\s+|$)/i,'').trim();
+    if (topic && (!query || /\b(?:addresses|sender|months|unopened|pertaining|and\/or)\b/i.test(query))) query = topic[1].trim();
+    if (alternative && !query) return { ask:'Which topic should I search for alongside the sender?' };
+  }
+  return { prior, period, senders, alternative, readState, query, changed, dateOnly };
+}
+
+export function gmailQuery(spec, broad = false) {
+  const { senders = [], terms, readState, unread, period } = spec;
+  const topic = terms ? providerQuery(terms, true, false, broad) : '';
+  const sender = senders.map(email => {
+    if (addresses(email)[0] !== email) throw new RangeError('Invalid sender.');
+    return 'from:' + email;
+  }).join(' OR ');
+  if (period && !/^\d{1,5}[dmy]$/.test(period)) throw new RangeError('Invalid search period.');
+  const filters = [gmailCategory(spec.gmailView), period && 'newer_than:' + period,
+    readState === 'read' ? 'is:read' : (unread || readState === 'unread') && 'is:unread'];
+  if (sender && topic && spec.alternative) filters.push('(' + sender + ' OR (' + topic + '))');
+  else filters.push(senders.length > 1 ? '(' + sender + ')' : sender, topic);
+  return filters.filter(Boolean).join(' ');
+}

@@ -3,7 +3,7 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { change, matches, privateSettings, seal, storage, unseal } from './private.js';
-import { gmailCategory, providerQuery } from './mail-search.js';
+import { gmailCategory, gmailQuery, providerQuery } from './mail-search.js';
 import { rawBody } from './voice.js';
 import { senderAddress, shouldArchive, triageGroup, triageHeaders, triageQueries } from './mail-triage.js';
 
@@ -549,14 +549,16 @@ async function microsoftInbox(access) {
   }));
 }
 
-async function openMessage(provider, access, id, folder, settings) {
+async function openMessage(provider, access, id, folder, settings, evidence = false) {
   let text;
   if (provider.google) {
     const msg = await read(gmail + '/messages/' + encodeURIComponent(id) + '?format=full', access);
     if (folder === 'trash') {
       if (!msg.labelIds?.includes('TRASH')) throw new MailError('This message is no longer in Trash.');
     } else checkSource(msg, folder === 'all' ? 'all' : folder === 'inbox' ? 'INBOX' : (await labelMap(access, settings)).get(folder));
-    text = plain(msg.payload) || msg.snippet;
+    if (evidence && msg.id !== id) throw new MailError('Gmail returned a different message.');
+    text = plain(msg.payload).trim() || (evidence && alertText(msg.payload).trim()) || msg.snippet;
+    if (evidence && !text?.trim()) throw new MailError('No readable message text.');
   } else {
     const msg = await read((folder === 'all' ? allMicrosoft : inbox) + '/' + encodeURIComponent(id) +
       '?$select=body,bodyPreview,isDraft', access);
@@ -595,12 +597,11 @@ export async function smsSearch(config, store, name, spec, limit, cursor) {
   if (cursor && cursor.link !== link) throw new MailError('The mailbox changed. Start a new search.');
   const { terms, unread, folder } = spec;
   async function page(broad) {
-    const query = providerQuery(terms, provider.google, unread, broad);
     const next = token => token ? { link, broad, token } : undefined;
     if (provider.google) {
       let found;
       try {
-        const filter = [gmailCategory(spec.gmailView), query].filter(Boolean).join(' ');
+        const filter = gmailQuery(spec, broad);
         found = await messageIds(access, folder === 'all' ? 'all' : 'INBOX', filter, cursor?.token, limit);
       } catch (error) {
         if (!(error instanceof IncompleteRead)) throw error;
@@ -622,6 +623,7 @@ export async function smsSearch(config, store, name, spec, limit, cursor) {
       const missingHeaders = headers.length - messages.length;
       return { messages, missingHeaders, next: next(token), broad, link };
     }
+    const query = providerQuery(terms, false, unread, broad);
     const base = folder === 'all' ? allMicrosoft : inbox;
     const params = new URLSearchParams({
       $select: 'id,from,subject,isRead,isDraft', $top: String(limit), $search: '"' + query + '"'
@@ -638,7 +640,7 @@ export async function smsSearch(config, store, name, spec, limit, cursor) {
     return { messages, next: next(token), broad, link };
   }
   const result = await page(cursor?.broad || false);
-  if (!cursor && !result.messages.length && !result.missingHeaders && !result.next && terms.extra.length) return page(true);
+  if (!cursor && !result.messages.length && !result.missingHeaders && !result.next && terms?.extra.length && !spec.senders?.length && !spec.period) return page(true);
   return result;
 }
 
@@ -851,7 +853,7 @@ export async function gmailEvidence(config, store, rows, folder) {
   const { provider, access, link } = await officeConnection(config, store, 'gmail');
   if (rows.some(row => row.link !== link || row.name !== 'gmail')) throw new MailError('The mailbox changed. Start a new search.');
   const settings = await gmailFolderSettings(store);
-  return Promise.allSettled(rows.map(row => openMessage(provider, access, row.id, folder, settings)));
+  return Promise.allSettled(rows.map(row => openMessage(provider, access, row.id, folder, settings, true)));
 }
 
 // The watch worker uses the same authenticated read path as inbox checks.

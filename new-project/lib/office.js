@@ -563,17 +563,11 @@ export async function officeReply(text, config, store, enrollment, enrolled, dig
         : 'Connect a contact source in Calendar, contacts & inbox texts.')) +
         (result.unavailable.length ? '\nCould not reach ' + result.unavailable.join(', ') + '.' : '');
     }
+    if (plan.action === 'agenda') return await readAgenda(plan, settings, config, store);
     const connection = await officeConnection(config, store, calendar);
     const { provider: { google }, access } = connection;
     const zone = settings.zone;
     const start = officeTime(plan.start, zone);
-    if (plan.action === 'agenda') {
-      const end = officeTime(plan.end, zone);
-      if (end <= start || end - start > 32 * day) return 'Choose a calendar range of up to 31 days.';
-      const { rows, more } = await agenda(google, access, start, end, zone);
-      return rows.length ? names[calendar] + '\n' + rows.map(e => e.when + ' · ' + clean(e.title || '(No title)', 85)).join('\n') +
-        (more ? '\nMore events match. Ask for a shorter date range.' : '') : 'No events found in that range on ' + names[calendar] + '.';
-    }
     const title = clean(plan.title, 120);
     const end = plan.end ? officeTime(plan.end, zone) : start + settings.minutes * minute;
     if (!title || !Array.isArray(plan.people) || plan.people.length > 5 || start <= now ||
@@ -608,4 +602,18 @@ export async function officeReply(text, config, store, enrollment, enrolled, dig
   } catch (error) {
     return officeError(error);
   }
+}
+
+// This entry point has no event creation or calendar settings operations.
+export async function readAgenda(plan, settings, config, store) {
+  const calendar = calendars.includes(plan.account) ? plan.account : settings.calendar;
+  const connection = await officeConnection(config, store, calendar);
+  const { provider: { google }, access } = connection;
+  const zone = settings.zone;
+  const start = officeTime(plan.start, zone);
+  const end = officeTime(plan.end, zone);
+  if (end <= start || end - start > 32 * day) return 'Choose a calendar range of up to 31 days.';
+  const { rows, more } = await agenda(google, access, start, end, zone);
+  return rows.length ? names[calendar] + '\n' + rows.map(e => e.when + ' · ' + clean(e.title || '(No title)', 85)).join('\n') +
+    (more ? '\nMore events match. Ask for a shorter date range.' : '') : 'No events found in that range on ' + names[calendar] + '.';
 }

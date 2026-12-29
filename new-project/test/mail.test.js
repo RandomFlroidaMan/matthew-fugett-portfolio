@@ -54,7 +54,7 @@ async function setup(t) {
         if (flags.rejectModel === body.model) return Response.json({ error: { code:'model_not_found' } }, { status:404 });
         const input = JSON.parse(body.input);
         (flags.plans ||= []).push(input);
-        const plan = { action:'other', question:'', query:'', number:0, address:false, publicQuery:'', reply:'',
+        const plan = { action:'other', checks:[], senderMode:'none', refineMail:false, question:'', query:'', number:0, address:false, publicQuery:'', reply:'',
           watchSender:'', watchTopic:'', watchCase:'', unread:false, gmailView:'default', operation:'none', note:'', delayMinutes:0, localTime:'', city:'Tampa', tripMode:'plan', tripDate:'', tripArrival:'', resume:false, ...flags.plan?.(input) };
         return Response.json({ object:'response', status:'completed', model:body.model, output:[{ type:'message', role:'assistant',
           content:[{ type:'output_text', text:JSON.stringify(plan) }] }] });
@@ -74,6 +74,13 @@ async function setup(t) {
       assert.equal(body.tools, undefined);
       const input = JSON.parse(body.input);
       flags.summaryInputs.push(input);
+      if (body.text?.format?.name === 'sms_review') {
+        const answer = flags.answer ?? (input.messages.length ? 'Personal summary.' : 'NONE');
+        const decision = {action:answer === 'NONE' ? 'unverified' : 'answer', query:'', check:'', answer,
+          support:input.messages.map(m => m.text.slice(0,80)), ...flags.review?.(input)};
+        return Response.json({ object:'response', status:'completed', output:[{type:'message',role:'assistant',
+          content:[{type:'output_text',text:JSON.stringify(decision)}]}] });
+      }
       return Response.json({ object: 'response', status: 'completed', output: [{ type: 'message', role: 'assistant',
         content: [{ type: 'output_text', text: flags.answer ?? (input.message === 'Work note' ? 'Work summary.' : 'Personal summary.') }] }] });
     }
@@ -1185,6 +1192,9 @@ test('agent receives ordinary texts and short answers, then resumes a Gmail task
   sequence.push({ action:'clarify', reply:'Do you mean the insurance renewal in Gmail?' },
     { action:'search', query:'insurance renewal', question:'When is the renewal deadline?', resume:true },
     { action:'chat', reply:'It’s two weeks from Tuesday.' });
+  flags.override = url => url.searchParams.get('format') === 'full' ? Response.json({
+    id:'ab1', labelIds:['INBOX'], snippet:'Personal note. Renewal due January 12.'
+  }) : null;
   flags.answer = 'The insurance renewal is due on January 12.';
   assert.match(await send(request), /insurance renewal in Gmail/);
   assert.equal(calls.length, 0);
@@ -1195,7 +1205,7 @@ test('agent receives ordinary texts and short answers, then resumes a Gmail task
   assert.deepEqual(flags.plans[1].context.turns.map(r => r.content), [request, 'Do you mean the insurance renewal in Gmail?']);
   assert.equal(flags.plans[1].latestOwnerText, 'Yes');
   assert.match(calls[0].url.searchParams.get('q'), /insurance.*renewal/);
-  assert.equal(flags.summaryInputs[0].messages[0].text, 'Personal note');
+  assert.equal(flags.summaryInputs[0].messages[0].text, 'Personal note. Renewal due January 12.');
   assert.match(await send('How far away is that?'), /two weeks/);
   assert.match(flags.plans[2].context.turns.at(-1).content, /January 12/);
   assert.equal((await store.get('text_context')).data, null);
@@ -1214,18 +1224,20 @@ test('agent continues rejected Gmail results and checks a cited public source wi
   sequence.push({ action:'search', query, question, address:true },
     { action:'next', query:'One Main financial', publicQuery:'One Main financial Florida 301' });
   flags.answer = 'NONE';
-  flags.list = p => p.has('pageToken') ? { messages:[{ id:'ab2' },{ id:'ab3' }] } :
+  flags.list = p => !p.get('q').includes('301') ? { messages:[{id:'ab4'}] } :
+    p.has('pageToken') ? { messages:[{ id:'ab2' },{ id:'ab3' }] } :
     { messages:[{ id:'ab1' },{ id:'ab2' }], nextPageToken:'private-cursor' };
   const r = await send(oneMain + '\nI need to find the full address');
-  assert.match(r, /2 Gmail messages/);
+  assert.match(r, /3 Gmail messages/);
   const result = await send('None of these have the needed information. Are there any others?');
   assert.match(result, /1 Gmail message.*online.*301.*\nSource https:\/\/example.org\/branch$/s);
   assert.doesNotMatch(result, /#|tracking|Microsoft|STOP|AEGIS:/);
   assert.equal(flags.plans[1].context.matches.goal, question);
-  assert.equal(flags.plans[1].context.matches.hasMore, true);
+  assert.equal(flags.plans[1].context.matches.hasMore, false);
   assert.doesNotMatch(JSON.stringify(flags.plans[1]), /private-cursor|ab1|test-refresh|Personal note/);
   assert.equal(flags.summaryInputs[1].question, question);
-  assert.equal(flags.summaryInputs[1].messages.length, 1);
+  assert.equal(flags.summaryInputs[1].messages.length, 3);
+  assert.equal(flags.summaryInputs[2].messages.length, 1);
   assert.equal(flags.web.length, 1);
   assert.equal(flags.web[0].input, 'One Main financial Florida 301');
   assert.doesNotMatch(JSON.stringify(flags.web[0]), /Hello|Personal note|ab2|private-cursor|Gmail|test-refresh/);
@@ -1350,7 +1362,7 @@ test('agent keeps topic and resets cursor when widening from Primary to all tabs
   const pages = [];
   flags.list = p => {
     pages.push(p);
-    return { messages:[{id:'ab1'}], nextPageToken:'opaque-' + pages.length };
+    return { messages:[{id:'ab' + pages.length}], nextPageToken:'opaque-' + pages.length };
   };
   sequence.push({action:'search', query:'insurance'}, {action:'next', gmailView:'inbox'},
     {action:'next', gmailView:'all'}, {action:'next'}, {action:'search',query:'software updates'});
@@ -1841,4 +1853,119 @@ test('a failed upgrade keeps the old job and cancellation during migration canno
   assert.equal((await panel({action:'gmail-alert-list'})).items[0].id,old.id);
   await assert.rejects(alertPanel(filter,cfg,store,{send:()=>panel({action:'gmail-alert-cancel',id:old.id})}),/alert changed/);
   assert.deepEqual((await panel({action:'gmail-alert-list'})).items,[]);
+});
+
+test('SMS agent restarts a four-month search and keeps sender OR topic, Primary and both read states', async t => {
+  const { flags, send, sequence, calls, store } = await agentFixture(t);
+  const pages = [];
+  flags.list = params => {
+    pages.push(params);
+    if (!params.get('q').includes('"Work"')) return {messages:[{id:'a1'}],nextPageToken:'old-cursor'};
+    return params.has('pageToken') ? {messages:[{id:'a1'},{id:'b2'}]} :
+      {messages:[{id:'a1'},{id:'d3'}],nextPageToken:'new-cursor'};
+  };
+  flags.override = url => {
+    if (url.searchParams.get('format') !== 'full') return;
+    const id = url.pathname.split('/').at(-1);
+    if (id === 'd3') return new Response('',{status:404});
+    if (id === 'b2') return Response.json({id,labelIds:['INBOX'],snippet:'See the details',
+      payload:{mimeType:'text/html',body:{data:Buffer.from('<style>bad</style><p>The setup is Friday</p>').toString('base64url')}}});
+  };
+  const question = 'When is the project setup?';
+  sequence.push({action:'search',senderMode:'from',unread:true}, {action:'next',query:'months'},
+    {action:'search',query:'Work AI',senderMode:'previousOr',question,unread:true});
+  flags.review = input => input.messages.some(m=>m.text.includes('setup is Friday')) ?
+    {action:'answer',answer:'The setup is Friday.',support:['setup is Friday']} : {action:'next'};
+  await send('Show unread emails from team@example.org');
+  await send('Check back 4 months.');
+  const answer = await send('Ok, check back 4 months in primary for emails from that email addresses and/or emails pertaining to Work AI. Open and unopened.');
+  assert.match(answer,/setup is Friday.*unavailable/);
+  assert.deepEqual(pages.map(p=>p.get('pageToken')),[null,null,null,'new-cursor']);
+  assert.ok(pages.every(p=>p.get('labelIds')==='INBOX'));
+  assert.match(pages[1].get('q'),/category:primary newer_than:4m is:unread from:team@example.org/);
+  assert.match(pages[2].get('q'),/^category:primary newer_than:4m \(from:team@example.org OR .*"Work" "AI"/);
+  assert.equal(pages[2].get('q'),pages[3].get('q'));
+  assert.doesNotMatch(pages[2].get('q'),/is:|unopened|months|addresses/i);
+  assert.equal(flags.summaryInputs.at(-1).messages.length,2);
+  assert.equal(flags.summaryInputs.at(-1).attempts.length,2);
+  assert.doesNotMatch(JSON.stringify(flags.summaryInputs),/old-cursor|new-cursor|<style>|test-refresh/);
+  assert.ok(calls.every(c=>c.method==='GET' && c.url.hostname==='gmail.googleapis.com'));
+  assert.doesNotMatch(JSON.stringify((await store.get('office_inbox')).data),/setup is Friday/);
+});
+
+test('SMS agent revises a failed topic using evidence while retaining the requested date and tab',async t=>{
+  const {flags,sequence,send,calls}=await agentFixture(t);
+  sequence.push({action:'search',query:'hardware warranty renewal',question:'When does the warranty expire?'});
+  flags.list = params => params.get('q').includes('"hardware"') ? {} : {messages:[{id:'abc'}]};
+  flags.review = input => input.messages.length ? {action:'answer',answer:'Found the note.',support:['Personal note']} :
+    {action:'revise',query:'warranty renewal'};
+  const answer=await send('Find the hardware warranty renewal deadline in Primary for the last four months');
+  assert.match(answer,/Found the note.*fewer keywords/);
+  const queries=calls.filter(c=>c.url.pathname.endsWith('/messages')).map(c=>c.url.searchParams.get('q'));
+  assert.equal(queries.length,2);
+  assert.ok(queries.every(q=>q.startsWith('category:primary newer_than:4m ')));
+  assert.doesNotMatch(queries[1],/hardware/);
+});
+
+test('SMS agent protects the owner across hostile evidence, unsupported answers and unapproved tools',async t=>{
+  const {flags,sequence,send,calls}=await agentFixture(t);
+  const search = {action:'search',query:'invoice vendor',question:'When is the invoice due?'};
+  sequence.push(search,search,search);
+  flags.review = () => ({action:'revise',query:'in:anywhere from:other@example.org'});
+  assert.match(await send('When is my vendor invoice due in Gmail?'),/couldn’t verify/);
+  flags.review = () => ({action:'answer',answer:'Due tomorrow',support:['Tomorrow by five']});
+  assert.doesNotMatch(await send('What about the vendor invoice?'),/Due tomorrow/);
+  flags.review = () => ({action:'check',check:'web'});
+  await send('Try Gmail only again');
+  assert.equal(flags.web,undefined);
+  assert.equal(calls.filter(c=>c.url.pathname.endsWith('/messages')).length,3);
+  assert.ok(calls.every(c=>c.method==='GET' && c.url.hostname==='gmail.googleapis.com'));
+});
+
+test('SMS task combines a saved wake status with a read-only calendar check before answering',async t=>{
+  const {flags,sequence,send,begin,calls}=await agentFixture(t);
+  flags.scope='https://www.googleapis.com/auth/calendar.events.owned https://www.googleapis.com/auth/contacts.readonly';
+  await (await begin('calendar-google')).done();
+  sequence.push({action:'investigate',checks:['alarm_status','agenda'],question:'When is my alarm and my first meeting?'});
+  flags.review = input => input.remainingChecks.length ? {action:'check',check:'agenda'} :
+    {action:'answer',answer:'Your morning calls are off. Your calendar shows Dentist.',support:['Morning calls are off','Dentist']};
+  assert.match(await send('Check my alarm and my calendar for Monday'),/morning calls are off.*Dentist/);
+  assert.deepEqual(flags.summaryInputs.at(-1).observations.map(o=>o.name),['alarm_status','agenda']);
+  assert.ok(calls.every(c=>c.method==='GET'));
+});
+
+test('SMS agent reports a bounded partial search and resumes after the exact last page',async t=>{
+  const {flags,sequence,send}=await agentFixture(t);
+  const tokens=[];
+  flags.list = p => { tokens.push(p.get('pageToken')); return {messages:[{id:'a'+tokens.length}],nextPageToken:'page'+tokens.length}; };
+  flags.answer='NONE';
+  sequence.push({action:'search',query:'vendor',question:'What is the quote?'},{action:'next'});
+  assert.match(await send('Check Gmail for a vendor quote for the last 4 months'),/3 Gmail messages.*more matches/);
+  assert.deepEqual(tokens,[null,'page1','page2']);
+  await send('Keep looking');
+  assert.equal(tokens[3],'page3');
+  assert.equal(flags.summaryInputs.at(-1).attempts[0].period,'4m');
+});
+
+test('missing sender asks once and the owner reply resumes the same scoped task without a command',async t=>{
+  const {flags,sequence,send,calls}=await agentFixture(t);
+  sequence.push({action:'search',query:'launch',senderMode:'previousOr'},
+    {action:'search',query:'launch',senderMode:'fromOr',resume:true});
+  assert.match(await send('Search Primary for the past 4 months for mail from that sender or about launch.'),/Which sender address/);
+  assert.equal(calls.length,0);
+  await send('team@example.org');
+  assert.equal(flags.plans[1].context.pendingClarification,true);
+  assert.match(calls[0].url.searchParams.get('q'),/category:primary newer_than:4m .*from:team@example.org OR .*"launch"/);
+});
+
+test('an unavailable later page never turns into a definitive miss and the cursor remains usable',async t=>{
+  const {flags,sequence,send,store}=await agentFixture(t);
+  sequence.push({action:'search',query:'shipping',question:'What is the delivery date?'});
+  flags.answer='NONE';
+  flags.list=()=>({messages:[{id:'ab1'}],nextPageToken:'second-page'});
+  flags.override=url=>url.searchParams.has('pageToken') ? new Response('',{status:403}) : null;
+  const result=await send('Find the shipping date from my Gmail');
+  assert.match(result,/couldn’t verify.*more matches/);
+  assert.doesNotMatch(result,/no matches/);
+  assert.equal((await store.get('office_inbox')).data.next.gmail.token,'second-page');
 });
