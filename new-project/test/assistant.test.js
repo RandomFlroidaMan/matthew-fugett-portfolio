@@ -393,3 +393,56 @@ test('ALARM reads only the current owner call and never treats voicemail as an a
   assert.doesNotMatch(await ask('ALARM'), /busy/);
   assert.equal((await store.get('morning')).data.status, 'requested');
 });
+
+test('Pensacola correction after a rejected snooze uses the local clock and reports both cities',async()=>{
+  const {ask,store,time,jobs}=setup();
+  time.now=Date.parse('2026-12-29T11:46Z');
+  assert.match(await ask('Please snooze call to 6 am pensacol time'),/Snooze is off/);
+  assert.equal(jobs.length,0);
+  assert.match(await ask('Change calls to 6am for today'),/6:00 AM Pensacola time.*7:00 AM Tampa time/);
+  assert.equal((await store.get('morning')).data.start,Date.parse('2026-12-29T12:00Z'));
+  assert.match(await ask('Cancel calls today'),/Stopped today/);
+  assert.match(await ask('Call me at 6 am Pensacola Time please'),/Scheduled.*6:00 AM Pensacola/);
+  assert.match(await ask('Please call me today at 6:05 am for a wake up call'),/Changed.*6:05 AM Pensacola time.*7:05 AM Tampa time/);
+  const saved=await store.get('morning');
+  assert.equal(saved.data.start,Date.parse('2026-12-29T12:05Z'));
+  assert.match(await ask('Pensacola home'),/Next wake-up.*6:05 AM Pensacola time/);
+  assert.match(await ask('Snooze'),/Snooze is off/);
+  assert.match(await ask('Can we snooze the alarm?',series),/Snooze is off/);
+  assert.deepEqual(await store.get('morning'),saved);
+  assert.equal(jobs.length,18);
+});
+
+test('travel clock expires, follows enrollment and resets on explicit Tampa time',async()=>{
+  const {ask,time}=setup();
+  time.now=Date.parse('2026-06-02T09:10Z');
+  assert.match(await ask('Call me at 6 am Pcola time'),/6:00 AM Pensacola time.*7:00 AM Tampa time/);
+  assert.match(await ask('Call me at 6 am'),/Already scheduled.*Pensacola/);
+  assert.doesNotMatch(await ask('Call me at 6 am',assert.fail,34),/Pensacola/);
+  await ask('Call me at 6 am Pensacola time');
+  time.now+=31*60000;
+  assert.doesNotMatch(await ask('Call me at 6 am'),/Pensacola/);
+  await ask('Call me at 6 am Pensacola time');
+  assert.doesNotMatch(await ask('Call me at 6 am Tampa time'),/Pensacola/);
+  assert.doesNotMatch(await ask('Call me at 6:05 am'),/Pensacola/);
+});
+
+test('Pensacola validates local wall times, today, DST boundaries and calendar rollovers before enqueueing',async()=>{
+  const {ask,time,store,jobs}=setup();
+  time.now=Date.parse('2026-12-29T05:15Z'); // still Monday evening in Pensacola
+  assert.match(await ask('Call me tomorrow at 6 am Pensacola time'),/Dec 29.*6:00 AM Pensacola time/);
+  const saved=await store.get('morning');
+  const model=async(_text,_turns,_now,_alarm,city)=>{
+    assert.equal(city,'Pensacola');
+    return {action:'set_mornings',args:{entries:[{date:'2026-12-29',time:'07:00'}],replaceAll:false}};
+  };
+  assert.match(await ask('Try 6am tomorrow in Pensacola instead',model),/Nothing changed/);
+  assert.match(await ask('Try 7am today in Pensacola',model),/Nothing changed/);
+  assert.match(await ask('Call me today at 6 am Pensacola time'),/No change/);
+  time.now=Date.parse('2027-03-14T06:30Z');
+  assert.match(await ask('Call me today at 2:30 am Pensacola time'),/No change/);
+  time.now=Date.parse('2027-11-07T05:30Z');
+  assert.match(await ask('Call me today at 1:30 am Pensacola time'),/No change/);
+  assert.equal(jobs.length,6);
+  assert.deepEqual(await store.get('morning'),saved);
+});

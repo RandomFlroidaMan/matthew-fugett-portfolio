@@ -15,9 +15,6 @@ export async function answer(config, store, url, fields) {
   if (!heardAwake(fields)) {
     const { data } = await store.get(kind);
     if (!valid(data)) return null;
-    const more = data.attempt < data.count;
-    if (fields.Digits === '2') return finish(config, 'The pillow wins this round. ' +
-      (more ? 'I’ll try again in about five minutes.' : 'That was the last call. Time to get up.'));
     if (first) return wakePrompt(config, kind, id, attempt, true);
     return finish(config, 'I didn’t catch a confirmation. Goodbye.');
   }

@@ -1,3 +1,4 @@
+import { directWake } from './alarm-text.js';
 import { startResearch, controlResearch } from './mail-research.js';
 import { trace, failureKind } from './mail-diagnostics.js';
 import { inspectPage, validateAddress } from './mail-inspection.js';
@@ -315,6 +316,13 @@ export async function conversation(text, env) {
   }
   async function run(explicitWatch) {
     const plan = await planTurn(text, history);
+    // The model still sees the turn. A complete wake command cannot become
+    // a reminder, a chat reply or a replay of an unrelated pending request.
+    const wake = directWake(text);
+    if (wake && (wake.kind !== 'zone' || plan.action === 'alarm' ||
+        turns.at(-1)?.content?.includes('wake-up'))) {
+      return {action:'alarm', turns};
+    }
     if (plan.research === 'status' || (plan.research === 'cancel' && /\b(cancel|stop|end|abort|quit)\b/i.test(text))) {
       return { reply:await controlResearch(store,plan.research) };
     }

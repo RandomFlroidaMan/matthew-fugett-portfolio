@@ -1,3 +1,4 @@
+import { assistant } from '../lib/assistant.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
@@ -75,7 +76,11 @@ test('24 scheduled attempts, only one paid call on concurrent delivery, voice sk
   assert.match(await respond({ SpeechResult: "I'm up!", Confidence: '0.98' }), /stopped/);
   for (let i = 1; i < 7; i++) await run(i);
   assert.equal(calls.length, 2);
-  assert.match(await respond({ Digits: '2' }), /pillow/);
+  const before = await store.get('morning');
+  const retry = await respond({ Digits: '2' });
+  assert.match(retry, /press one/);
+  assert.doesNotMatch(retry, /pillow|press two|snooze/i);
+  assert.deepEqual(await store.get('morning'), before);
   await run(7);
   assert.match(await respond({ Digits: '1' }, '2'), /stopped/);
   await run(8);
@@ -101,7 +106,7 @@ test('silence and voicemail never acknowledge, retries end after six, tests are 
   assert.match(await respond({}, '2'), /didn’t catch/);
   for (let i = 1; i < 6; i++) await run(i);
   assert.equal(calls.length, 7);
-  assert.match(await respond({ Digits: '2' }), /last call/);
+  assert.match(await respond({ Digits: '2' }, '2'), /didn’t catch/);
 });
 
 test('queue failure, replaced schedule, tampered queue job, wrong suffix and late delivery cannot dial', async () => {
@@ -342,4 +347,23 @@ test('a canceled distant schedule cannot enqueue paid attempts', async () => {
   await deliver(config, store, jobs[0].payload, now + jobs[0].delaySeconds * 1000, queue);
   assert.equal(jobs.length, 1);
   assert.equal(calls.length, 0);
+});
+
+test('cancel calls today invalidates remaining retries while tomorrow still dials exactly once',async()=>{
+  const {queue,store,jobs,run,calls,respond}=fixture();
+  await arm(queue,config,store,'morning',starts.slice(0,2),now);
+  await run(0);
+  const ask=text=>assistant(text,config,store,42,async()=>true,assert.fail,queue,()=>starts[0]+60000);
+  assert.match(await ask('Cancel calls today'),/Stopped today.*Dec 17/);
+  assert.equal(await respond({Digits:'1'}),null);
+  assert.match(await ask('Cancel calls today'),/No more/);
+  assert.deepEqual((await store.get('morning')).data.starts,[starts[1]]);
+  assert.equal(jobs.length,12);
+  for(let i=1;i<6;i++) await run(i);
+  assert.equal(calls.length,1);
+  await run(6);
+  assert.equal(calls.length,2);
+  assert.match(await respond({Digits:'1'}),/stopped/);
+  await run(7);
+  assert.equal(calls.length,2);
 });

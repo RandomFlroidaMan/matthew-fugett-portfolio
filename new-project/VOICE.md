@@ -91,8 +91,8 @@ Queued jobs stay on the deployment that accepted them. Review and replace
 existing schedules to apply a new deployment to future wake-ups.
 
 Review the proposed Tampa dates, choose Schedule calls and confirm. Each date
-has six attempts five minutes apart. Press 2 or leave the call unconfirmed to
-keep the remaining attempts. Acknowledgement ends only that morning. Stop all
+has six attempts five minutes apart. Say “I’m up” or press 1 to stop.
+Unconfirmed calls keep the remaining attempts. There is no snooze command. Acknowledgement ends only that morning. Stop all
 mornings invalidates future jobs. A call already in flight can still ring.
 Dashboard scheduling replaces the prior schedule. Test calls are independent.
 Vercel limits queue retention to seven days. When the final attempt would
@@ -174,10 +174,13 @@ was requested, AEGIS checks that call's status with Twilio. A completed call
 can include voicemail. Only a spoken acknowledgment or pressing 1 confirms
 a wake-up. Replacing the schedule also replaces this last-attempt information.
 A clear request from the enrolled owner, such
-as “Wake me tomorrow at 4 AM”, takes effect immediately in Tampa time. A
-request like “Call me at 4 AM” uses the next occurrence. A single date
-updates just that morning. SMS also accepts multiple dates and times in a
-single request, up to 13 days ahead with one wake-up per Tampa date. For
+as “Wake me tomorrow at 4 AM”, takes effect immediately. Tampa is the default.
+Name Pensacola or Central time to use that clock. For 30 minutes following a
+named Pensacola wake request, short corrections use that clock too. Naming
+Tampa switches back immediately. An explicit “today” never rolls into tomorrow.
+“Cancel calls today” leaves later mornings scheduled. “Call me at 4 AM”
+uses the next occurrence. A single date updates just that morning. SMS also accepts multiple dates and times in a
+single request, up to 13 days ahead with one wake-up per local date. For
 example, “Set alarms for tomorrow at 5 AM and Monday-Friday next week at
 6 AM” on a Friday sets Saturday plus the following five weekdays. A question
 about next week reads the saved dates. SMS checks the entire set before

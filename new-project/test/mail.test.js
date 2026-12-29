@@ -2484,3 +2484,22 @@ test('signed owner texts can explicitly save shared facts without passing them t
   assert.equal((await post('desk','profile-read',undefined,'invalid')).status,401);
   assert.equal((await post('desk','watch-read',undefined,'invalid')).status,401);
 });
+
+test('signed owner SMS handles a travel wake-up and an attempted snooze even if the planner suggests a reminder',async t=>{
+  const {flags,store,send}=await smsFixture(t);
+  enableTestQueue(t);
+  flags.jobs=[];
+  flags.plan=()=>({action:'reminder',operation:'schedule',note:'snooze',delayMinutes:15});
+  const base=Date.parse('2026-12-29T11:46Z');
+  t.mock.method(Date,'now',()=>base);
+  assert.match(await send('Please snooze call to 6 am pensacol time'),/Snooze is off/);
+  assert.equal(flags.jobs.length,0);
+  assert.match(await send('Please call me today at 6:05 am for a wake up call'),/6:05 AM Pensacola time.*7:05 AM Tampa time/);
+  assert.equal(flags.plans.length,2);
+  assert.equal(flags.jobs.length,6);
+  const start=Date.parse('2026-12-29T12:05Z');
+  assert.equal((await store.get('morning')).data.start,start);
+  assert(flags.jobs.every(({job})=>job.kind==='morning' && job.start===start));
+  assert.deepEqual(flags.jobs.map(({delay})=>Number(delay)).sort((a,b)=>a-b),[19,24,29,34,39,44].map(m=>m*60));
+  assert.equal((await store.get('reminders')).data,null);
+});

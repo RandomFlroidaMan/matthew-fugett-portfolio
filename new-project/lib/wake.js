@@ -52,9 +52,9 @@ export async function wakePrompt(config, kind, id, attempt, second = false, brie
     speechTimeout: '2', actionOnEmptyResult: true
   });
   const intro = kind === 'test' ? 'This is your wake-up test.' : 'Good morning. Time to get up.';
-  const instructions = kind === 'test' ? 'Say I’m up, or press one to confirm.' : 'Tell me when you’re awake.';
+  const instructions = kind === 'test' ? 'Say I’m up, or press one to confirm.' : 'Tell me when you’re awake. Say I’m up or press one.';
   const includeBrief = brief && kind === 'morning' && attempt === 1 && !second;
-  await speak(gather, config, second ? 'I missed that. Say I am up, or press one for awake. Press two if the pillow is winning.' :
+  await speak(gather, config, second ? 'I missed that. Say I am up, or press one for awake.' :
     'Hey, it’s Aegis, your AI assistant. ' + intro + ' ' + jokes[attempt - 1] + (includeBrief ? '' : ' ' + instructions), second ? 3500 : 7000);
   if (includeBrief) {
     gather.say({ voice: 'Google.en-US-Neural2-F' }, brief + ' ' + instructions);

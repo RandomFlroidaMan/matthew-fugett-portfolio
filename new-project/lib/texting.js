@@ -1,3 +1,4 @@
+import { directWake } from './alarm-text.js';
 import { saveSharedText } from './profile.js';
 import { controlResearch } from './mail-research.js';
 import { trace, failureKind } from './mail-diagnostics.js';
@@ -145,10 +146,12 @@ export async function replyToText(fields, config, store, generate, defer) {
         } catch (error) {
           await trace(store,'planner',failureKind(error));
           // Keep deterministic operations available during a model outage.
-          if (!watch && !direct && !officeIntent(text) && !/\b(?:wake|alarm|call me|stop mornings|remember)\b/i.test(text)) throw error;
+          if (directWake(text)) route = {action:'alarm'};
+          else if (!watch && !direct && !officeIntent(text) && !/\b(?:wake|alarm|call me|stop mornings|remember)\b/i.test(text)) throw error;
         }
       }
       if (!await enrolled()) return;
+      if (!media && !route && directWake(text)) route = {action:'alarm'};
       const action = route?.action;
       const request = route?.resumed || text;
       const legacy = !route || action === 'other';
