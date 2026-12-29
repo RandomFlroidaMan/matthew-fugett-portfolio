@@ -55,7 +55,7 @@ async function setup(t) {
         if (flags.rejectModel === body.model) return Response.json({ error: { code:'model_not_found' } }, { status:404 });
         const input = JSON.parse(body.input);
         (flags.plans ||= []).push(input);
-        const plan = { action:'other', checks:[], research:'none', senderEdit:'none', senderMode:'none', refineMail:false, continueMail:false, mailFiles:'none', question:'', query:'', number:0, address:false, publicQuery:'', reply:'',
+        const plan = { action:'other', checks:[], research:'none', mailLocator:false, senderEdit:'none', senderMode:'none', refineMail:false, continueMail:false, mailFiles:'none', question:'', query:'', number:0, address:false, publicQuery:'', reply:'',
           watchSender:'', watchTopic:'', watchCase:'', unread:false, gmailView:'default', operation:'none', note:'', delayMinutes:0, localTime:'', city:'Tampa', tripMode:'plan', tripDate:'', tripArrival:'', resume:false, ...flags.plan?.(input) };
         return Response.json({ object:'response', status:'completed', model:body.model, output:[{ type:'message', role:'assistant',
           content:[{ type:'output_text', text:JSON.stringify(plan) }] }] });
@@ -2399,4 +2399,73 @@ test('research rejects an invented answer and gives no model or SMS access to pr
   await deliver(0);
   assert.match(outbound[1].Body,/1 protected/);
   assert.doesNotMatch(JSON.stringify([outbound,flags.summaryInputs]),/420123|99991/);
+});
+
+test('pasted sender links and only include create a fresh search without requiring a saved list', async t=>{
+  const {sequence,flags,send,store}=await researchFixture(t);
+  sequence.push({action:'search',research:'start',senderEdit:'onlyPreviousPlus',mailFiles:'required'});
+  const reply=await send('Thoroughly search all Gmail including archived mail for the last four months. Only include emails from these five addresses:\n'+
+    'sendto:a@example.org\nmailto:b@example.org?cc=other@example.org\nsendto:c%40example.org\nd@example.org\ne@example.org\n'+
+    'Include read and unread. Prioritize attachments but do not require them.');
+  assert.match(reply,/All Mail.*background/);
+  assert.doesNotMatch(flags.plans.at(-1).latestOwnerText,/sendto:|mailto:|other@example/);
+  const {spec}=(await store.get('gmail_research')).data;
+  assert.deepEqual(spec.senders,['a','b','c','d','e'].map(n=>n+'@example.org'));
+  assert.equal(spec.period,'4m');
+  assert.equal(spec.readState,'both');
+  assert.equal(spec.files,'prefer');
+});
+
+test('a pasted correction resumes All Mail and a numbered link uses live Gmail metadata for that result alone',async t=>{
+  const {sequence,flags,send,deliver,store,calls}=await researchFixture(t);
+  sequence.push({action:'search',research:'start',senderEdit:'onlyPrevious'},
+    {action:'chat',gmailView:'primary'}, {action:'answer',number:2,mailLocator:true});
+  const reply=await send('Search all Gmail including archived mail for the last four months using only the previous senders and add old@example.org. Read and unread. Prioritize attachments.');
+  assert.match(reply,/earlier sender addresses/);
+  assert.match(await send('sendto:a@example.org\nb@example.org\nc@example.org\nd@example.org\ne@example.org'),/All Mail.*background/);
+  const {spec}=(await store.get('gmail_research')).data;
+  assert.deepEqual(spec.senders,['a','b','c','d','e'].map(n=>n+'@example.org'));
+  assert.equal(spec.period,'4m');
+  assert.equal(spec.files,'prefer');
+  const pages=[];
+  flags.list=p=>{
+    pages.push(p);
+    return pages.length===1 ? {messages:[{id:'a1'},{id:'a2'}]} : {};
+  };
+  flags.override=url=>{
+    if (url.pathname.endsWith('/messages')) return;
+    const id=url.pathname.split('/').at(-1);
+    return Response.json({id,threadId:'ab1234500'+id, labelIds:[],snippet:'Project overview',
+      payload:{headers:[{name:'From',value:'b@example.org'},{name:'Subject',value:'Build '+id},
+        {name:'Message-ID',value:'<build-'+id+'@example.org>'}]}});
+  };
+  await deliver(0);
+  await deliver(1);
+  assert.equal(pages.length,2);
+  assert.ok(pages.every(p=>!p.has('labelIds') && p.get('q').includes('newer_than:4m')));
+  const before=calls.length;
+  const link=await send('NUMBER 2 please!\nGive me a link to that or a garunteed search term');
+  assert.match(link,/https:\/\/mail\.google\.com\/mail\/u\/0\/#all\/ab1234500a2/);
+  assert.match(link,/rfc822msgid:build-a2@example.org/);
+  assert.equal(calls.length,before+1);
+  assert.equal(calls.at(-1).url.searchParams.get('format'),'metadata');
+  assert.doesNotMatch(JSON.stringify((await store.get('agent_dialog')).data),/ab1234500a2|build-a2@/);
+  assert.equal(flags.web,undefined);
+});
+
+test('Gmail links reject stale selections and malformed provider references',async t=>{
+  const {sequence,flags,send,store,calls}=await agentFixture(t);
+  const locator={action:'answer',mailLocator:true,number:1};
+  sequence.push({action:'search',query:'quote'},locator,{...locator},{...locator});
+  await send('Search for quotes in Primary');
+  flags.override=()=>Response.json({id:'ab1',threadId:'../../other',labelIds:['INBOX'],
+    payload:{headers:[{name:'Message-id',value:'<malicious@example.org>\nhttps://example.org'}]}});
+  assert.doesNotMatch(await send('Give me a Gmail link to number 1'),/https:|rfc822msgid:/);
+  flags.override=()=>Response.json({id:'other',threadId:'123456789abcdef',labelIds:['INBOX']});
+  assert.match(await send('Give me a link to 1'),/couldn’t verify/);
+  const before=calls.length;
+  const inbox=await store.get('office_inbox');
+  await store.put('office_inbox',{...inbox.data,at:Date.now()-16*60000},inbox.revision);
+  assert.match(await send('Gmail link for 1'),/recent list/);
+  assert.equal(calls.length,before);
 });

@@ -96,6 +96,17 @@ export function mailWindow(text) {
 }
 
 const emailPattern = /[a-z0-9_+%-]+(?:\.[a-z0-9_+%-]+)*@[a-z0-9-]+(?:\.[a-z0-9-]+)+/gi;
+// Some clipboard apps annotate an address as a URI. Query parameters
+// such as cc and bcc never belong in the owner's sender list.
+export function cleanAddressLinks(text) {
+  return text.replace(/\b(?:mailto|sendto):\s*([a-z0-9_.+%-]+(?:@|%40)[a-z0-9.-]+)(?:\?[^\s<>)]*)?/gi,
+    (_,email) => email.replace(/%40/i,'@'));
+}
+
+export function onlyAddresses(text) {
+  return addresses(text).length > 0 && !text.replace(emailPattern,'').replace(/\band\b|[\s,;.<>()*\[\]•-]/gi,'');
+}
+
 const addresses = text => [...new Set((text?.toLowerCase().match(emailPattern) || []))];
 const bothStates = /\b(?:read|unread|opened|open|unopened)\s*(?:,?\s*(?:and|or|&|\/|and\/or)\s*)+(?:unread|read|unopened|opened|open)\b/i;
 const priorSender = /\b(?:those|that|same|these|previous|earlier|their|this)\s+(?:e-?mail\s+)?(?:address(?:es)?|senders?)\b|\bfrom (?:them|him|her)\b/i;
@@ -116,7 +127,10 @@ export function senderEdit(text, plan) {
     ['add','onlyPreviousPlus'].includes(plan.senderEdit));
   const only = /\b(?:only|solely|exclusively|just use|limit (?:it |this )?to|restrict (?:it |this )?to)\b/i.test(input) &&
     !/\bonly (?:the )?(?:unread|read|unopened|opened|messages with|emails with|with attachments|in primary)\b/i.test(input);
-  if (plan.senderEdit === 'onlyThese' && supplied.length && !prior) return 'onlyThese';
+  // 'Only include mail from A and B' supplies a complete list. The
+  // unrelated 'include read and unread' must not turn it into an addition.
+  if (supplied.length && !prior && (plan.senderEdit === 'onlyThese' ||
+      /\bonly (?:include|check|search|show|use|consider)\b[^.!?@]{0,60}\b(?:from|senders?|addresses)\b/i.test(input))) return 'onlyThese';
   if ((prior || add) && only) return 'onlyPrevious';
   if (prior && add) return plan.senderEdit === 'onlyPreviousPlus' ? 'onlyPrevious' : 'add';
   if (only && supplied.length && /\b(?:use|from|senders?|addresses?)\b/i.test(input)) return 'onlyThese';
@@ -126,15 +140,15 @@ export function senderEdit(text, plan) {
   }
 }
 
-function editedSearch(text, edit, previous) {
+function editedSearch(text, edit, previous, replacement) {
   const saved = previous?.search;
   const old = edit === 'onlyThese' ? [] : saved?.senders || [];
   const count = /\b(?:the |those |original |previous )?(one|two|three|four|five|six|\d+) (?:e-?mails? )?(?:addresses|senders)\b/i.exec(text)?.[1]?.toLowerCase();
   if (edit !== 'onlyThese' && (!old.length || (count && old.length !== (Number(count) || counts.indexOf(count))))) {
-    return {ask:'Which earlier sender addresses should I include? I don’t have a matching saved list.'};
+    return {needsList:true,ask:'Which earlier sender addresses should I include? I don’t have a matching saved list.'};
   }
-  const senders = [...new Set([...old,...addresses(text)])];
-  if (!senders.length || senders.length > 6) return {ask:'Which one to six sender addresses should I use?'};
+  const senders = [...new Set([...old,...addresses(replacement || text)])];
+  if (!senders.length || senders.length > 6) return {needsList:true,ask:'Which one to six sender addresses should I use?'};
   const keepTopic = edit === 'add';
   return {prior:previous, senders, changed:true, edit,
     period:mailWindow(text) || saved?.period, readState:bothStates.test(text) ? 'both' : saved?.readState || 'both',
@@ -142,6 +156,7 @@ function editedSearch(text, edit, previous) {
 }
 
 export function gmailFilters(text, plan, previous) {
+  if (plan.replacement) return editedSearch(text,'onlyThese',previous,plan.replacement);
   const edit = senderEdit(text, plan);
   if (edit) return editedSearch(text, edit, previous);
   const last = previous?.search;
@@ -218,6 +233,8 @@ export function resumeMail(text, plan, previous) {
 
 export function fileFilter(text, plan) {
   if (!/\b(?:attachments?|attached|files?|pdfs?|spreadsheets?|documents?)\b/i.test(text)) return;
+  if (/\b(?:prioriti[sz]e|prefer|favor|first check)\b.{0,35}\b(?:attachments?|attached|files?)\b/i.test(text) &&
+      !/\bonly (?:emails? |messages? )?with attachments?\b/i.test(text)) return 'prefer';
   if (/\b(?:regardless|with or without|ignore|forget|don't require|do not require)\b/i.test(text)) return 'clear';
   if (plan.mailFiles !== 'none') return plan.mailFiles;
   if (/\b(?:attachments?|attached)\b/i.test(text)) return /\b(?:think|might|maybe|probably|possibly|may have|not sure)\b/i.test(text) ? 'prefer' : 'required';

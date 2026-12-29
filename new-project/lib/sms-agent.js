@@ -5,10 +5,10 @@ import { plannedAlert } from './mail-alerts.js';
 import { reminderClock, smsReminder } from './reminders.js';
 import { planTurn, publicLookup, modelUsage } from './assistant.js';
 import { commuteText } from './commute.js';
-import { connection, MailError, smsInbox, smsSearch } from './mail.js';
+import { connection, gmailLocator, MailError, smsInbox, smsSearch } from './mail.js';
 import { runTask, readTools } from './sms-task.js';
 import { candidateList } from './mail-candidates.js';
-import { senderEdit, resumeMail, fileFilter, gmailFilters, isWindowChange, gmailViewName, requestedView, searchRequest, searchTerms } from './mail-search.js';
+import { cleanAddressLinks, onlyAddresses, senderEdit, resumeMail, fileFilter, gmailFilters, isWindowChange, gmailViewName, requestedView, searchRequest, searchTerms } from './mail-search.js';
 import { officeSettings, safeRow, secretTopic } from './office.js';
 import { change } from './private.js';
 import { smsScope } from './projects.js';
@@ -62,6 +62,17 @@ async function lookup(plan, text, previous, ownerTexts, { config, store, enrollm
   const permitted = async () => await enrolled() &&
     (await officeSettings({ action:'office-read' }, store)).mail.includes('gmail') && !!mailbox && await sameMailbox(store, mailbox);
   if (!await permitted()) return 'Gmail access by text is off or disconnected. Check Calendar, contacts & inbox texts.';
+  if (plan.mailLocator) {
+    const index = plan.number ? plan.number - 1 : previous?.selected ?? (previous?.rows?.length === 1 ? 0 : undefined);
+    const row = previous?.rows?.[index];
+    if (!row) return 'Which Gmail result should I link? I need a number from a recent list.';
+    if (secretTopic.test(row.subject) || row.subject === 'Security code email — open in your mail app') {
+      return 'Open security messages directly in Gmail.';
+    }
+    const link = await gmailLocator(config,store,{...row,name:row.name || previous.name,link:row.link || previous.link},previous.folder);
+    if (!await permitted()) return;
+    return link;
+  }
   const resume = !!(plan.continueMail && previous?.next?.gmail);
   const fileMode = resume || (plan.action === 'answer' && plan.number) ? undefined : fileFilter(text, plan);
   const lastSearch = previous?.search;
@@ -69,7 +80,7 @@ async function lookup(plan, text, previous, ownerTexts, { config, store, enrollm
     (plan.query && plan.query === lastSearch.query) || /\b(?:it|that one|the same|that email)\b/i.test(text));
   const filters = resume ? {...lastSearch, prior:previous} :
     gmailFilters(text, fileClue ? {...plan,refineMail:true} : plan, previous);
-  if (filters.ask) return ask(filters.ask);
+  if (filters.ask) return ask(filters.ask,filters.needsList);
   const { prior, period, senders = [], alternative, readState } = filters;
   const last = prior?.search;
   const next = plan.action === 'next';
@@ -273,6 +284,7 @@ async function lookup(plan, text, previous, ownerTexts, { config, store, enrollm
 // Short-lived handoff across tools. Full mail bodies, links to provider
 // resources, OAuth state, notes and photos never enter this document.
 export async function conversation(text, env) {
+  text = cleanAddressLinks(text);
   const deadline = Date.now() + 90000;
   const { config, store, enrollment, enrolled } = env;
   const [scope, settings, { data }, { data: inbox }, { data: grant }] = await Promise.all([
@@ -286,7 +298,7 @@ export async function conversation(text, env) {
   const previous = mailbox && fresh(inbox, enrollment) && (!inbox.scope || inbox.scope === scope.key) &&
     (!inbox.link || inbox.link === mailbox) &&
     inbox.rows?.every(r => (r.name || inbox.name) === 'gmail' && (r.link || inbox.link) === mailbox) ? inbox : undefined;
-  let mailPending = false, lastMail = false, pending = 0, privateTurn = true, commuteReply = false;
+  let pendingList = null, mailPending = false, lastMail = false, pending = 0, privateTurn = true, commuteReply = false;
   const waiting = turns.length ? data.pending || 0 : 0;
   const history = { turns, reminderTimes:reminderClock(), pendingClarification:!!waiting || !!(turns.length && data.mailPending), earlierConversation:scope.prior.slice(-12), project:scope.tag, gmailEnabled:enabled, tampaTime:new Date().toLocaleString('en-US', {timeZone:'America/New_York'}),
     matches: previous && { backgroundResult:previous.backgroundResult, query: previous.search?.query, goal:previous.search?.question, address:previous.search?.address,
@@ -296,8 +308,9 @@ export async function conversation(text, env) {
       alternative:previous.search?.alternative, subjects:previous.rows.map(r => r.subject) } };
   async function remember(reply) {
     if (!await enrolled()) return;
+    reply = reply.replace(/https:\/\/mail\.google\.com\/mail\/u\/0\/#all\/\S+|rfc822msgid:\S+/gi, '[Gmail reference]');
     if (commuteReply) reply = reply.replace(/https:\/\/www\.google\.com\/maps\/dir\/\?\S+/g, '[directions link]');
-    await change(store, key, () => ({ scope:scope.key, enrollment, at:Date.now(), gmail:enabled, mailbox, pending, mailPending, lastMail, privateTurn,
+    await change(store, key, () => ({ scope:scope.key, enrollment, at:Date.now(), gmail:enabled, mailbox, pending, mailPending, pendingList, lastMail, privateTurn,
       fallback:modelUsage.getStore()?.fallback, turns:append(turns, text, reply) }), privateTurn ? ttl : daySeconds);
   }
   async function run(explicitWatch) {
@@ -306,12 +319,22 @@ export async function conversation(text, env) {
       return { reply:await controlResearch(store,plan.research) };
     }
     const active = previous?.search && data?.lastMail && turns.length;
+    // A pasted replacement list can arrive on its own after a request
+    // for senders. Reuse only the immediately pending owner's constraints.
+    const correction = turns.length && data.pendingList && onlyAddresses(text);
+    if (correction) {
+      Object.assign(plan,{action:'search',senderEdit:'onlyThese',senderMode:'from',resume:true,
+        research:data.pendingList,number:0,mailLocator:false,replacement:text});
+    }
     const edit = senderEdit(text, plan);
     if (edit && ['answer','search','next','inbox','clarify','chat','other'].includes(plan.action) &&
         (active || plan.action === 'search' || plan.action === 'next')) {
-      Object.assign(plan,{action:'search',refineMail:true,checks:[],publicQuery:'',number:0,resume:false});
+      Object.assign(plan,{action:'search',refineMail:true,checks:[],publicQuery:'',number:0,resume:!!correction});
     }
-    plan.continueMail = !edit && !!active && resumeMail(text, plan, previous);
+    if (plan.mailLocator) {
+      Object.assign(plan,{action:'answer',checks:[],publicQuery:'',research:'none',resume:false});
+    }
+    plan.continueMail = !plan.mailLocator && !edit && !!active && resumeMail(text, plan, previous);
     if (plan.continueMail) {
       Object.assign(plan,{action:'next', checks:[], number:0, publicQuery:'', address:!!previous.search.address, resume:false});
     }
@@ -349,12 +372,17 @@ export async function conversation(text, env) {
       lastMail = true;
       const request = plan.resume && data?.mailPending && ownerTexts.length >= 2 ? ownerTexts.slice(-2).join(' ') : text;
       try {
-        const ask = question => { mailPending = true; return question; };
+        const ask = (question, needsList) => {
+          mailPending = true;
+          if (needsList) pendingList = plan.research;
+          return question;
+        };
         const reply = await lookup(plan, request, previous, ownerTexts, { ...env, scope:scope.key, mailbox, deadline, ask }, tools);
         return { reply };
       }
       catch (error) {
         await trace(store,'lookup',failureKind(error));
+        if (plan.mailLocator) return {reply:'I couldn’t verify a link for that Gmail result. Please refresh the list.'};
         const reason = error instanceof MailError ? error.message : 'I couldn’t verify the results.';
         return { reply:await fallback(plan, ownerTexts, 'Gmail lookup failed. ' + reason, enrolled) };
       }

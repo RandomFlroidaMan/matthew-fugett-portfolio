@@ -707,6 +707,29 @@ export async function smsInbox(config, store, name, { query = '', unread = false
   return { link, messages, filing, trash, folderName, next:next ? { link, token:next } : undefined };
 }
 
+// Construct only Gmail-owned links from verified provider metadata. Never
+// accept a URL from an email body, sender, model output or incoming text.
+export async function gmailLocator(config, store, row, folder) {
+  const {access,link} = await officeConnection(config,store,'gmail');
+  if (link !== row.link || row.name !== 'gmail' || !validMessageId(row.id)) {
+    throw new MailError('The Gmail selection changed. Please list the messages again.');
+  }
+  const message = await read(gmail + '/messages/' + encodeURIComponent(row.id) +
+    '?format=metadata&metadataHeaders=Message-ID&fields=id,threadId,labelIds,payload(headers)',access);
+  if (message.id !== row.id) throw new MailError('Gmail could not verify that message.');
+  checkSource(message,folder === 'all' ? 'all' : 'INBOX');
+  const thread = message.threadId;
+  const id = message.payload?.headers?.find(h=>h.name?.toLowerCase()==='message-id')?.value?.trim();
+  const parts = [];
+  if (typeof thread === 'string' && /^[a-f0-9]{8,32}$/i.test(thread)) {
+    parts.push('Open in Gmail\nhttps://mail.google.com/mail/u/0/#all/' + thread);
+  }
+  if (id && /^<[a-z0-9._+-]{1,160}@[a-z0-9.-]{1,100}>$/i.test(id)) {
+    parts.push('Gmail search\nrfc822msgid:' + id.slice(1,-1));
+  }
+  return parts.join('\n') || 'Gmail didn’t return a usable link or message ID. I can still read the email here.';
+}
+
 export async function verifySmsMail(config, store, name) {
   const { provider, access, filing } = await officeConnection(config, store, name);
   // Exercise message retrieval without returning the body, sender or subject.
