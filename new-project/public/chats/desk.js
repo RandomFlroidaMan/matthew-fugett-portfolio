@@ -1,3 +1,4 @@
+import { setupHome } from './home.js';
 import { setupCommute } from './commute.js';
 import { setupProjects } from './projects.js';
 import { setupMail } from './mail.js';
@@ -153,6 +154,7 @@ async function history() {
     $('calls').append(button);
   }
 }
+setupHome(api, task);
 setupProjects(api, task, history, () => transcript);
 const showCommute = setupCommute(api, task);
 const mail = setupMail(() => key, task);
@@ -170,6 +172,11 @@ $('login').onsubmit = task(async () => {
     await showResearch('mail-diagnostics');
   }
   await Promise.all([loadAlerts(), mail(), preview(), history(), location.hash === '#commute' && showCommute()]);
+  if (['#watchdog','#shared','#mediaHub'].includes(location.hash)) {
+    const target=$(location.hash.slice(1));
+    target.scrollIntoView();
+    if (target.tagName==='DETAILS') setTimeout(()=>{target.open=true;},0);
+  }
 });
 $('lock').onclick = () => location.reload();
 $('time').onchange = $('series').onchange = task(preview);

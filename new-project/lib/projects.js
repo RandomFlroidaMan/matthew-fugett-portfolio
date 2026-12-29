@@ -1,3 +1,4 @@
+import { profileVersion, sharedFacts } from './profile.js';
 import { append, recent, lifetime, daySeconds } from './text-memory.js';
 import { createHmac, randomBytes } from 'node:crypto';
 import { change, matches } from './private.js';
@@ -65,7 +66,7 @@ export async function projects(body, config, store) {
       if (sms?.enabled && sms.owner === config.owner) {
         const now = Date.now();
         const thread = (await store.get(threadKey(config, tag))).data;
-        if (thread?.version === (current.data?.version || '')) texts = recent(thread, sms.at, now, lifetime(p));
+        if (thread?.version === (current.data?.version || '') + profileVersion(consent)) texts = recent(thread, sms.at, now, lifetime(p));
         focus = (await focusFor(store, consent.library, sms.at, now)).tag;
       }
     }
@@ -96,11 +97,11 @@ export async function unlock(store, config, library, digits, now = Date.now()) {
   return ok && !!result;
 }
 
-export async function projectContext(store, config, tag, now = Date.now(), enrollment, library) {
+export async function projectContext(store, config, tag, now = Date.now(), enrollment, library, consent) {
   const [notes, thread, calls] = await Promise.all([
     store.get(noteKey(config, tag)), store.get(threadKey(config, tag)), library?.enabled ? callIndex(store, config, 100) : []
   ]);
-  const version = notes.data?.version || '';
+  const version = (notes.data?.version || '') + profileVersion(consent);
   const turns = thread.data?.version === version ? recent(thread.data, enrollment, now, lifetime(library)) : [];
   const records = await Promise.all(calls.filter(c => c.tag === tag).slice(0, 3).map(async ({ id }) => {
     try {
@@ -111,7 +112,7 @@ export async function projectContext(store, config, tag, now = Date.now(), enrol
       if (error.status !== 404) throw error;
     }
   }));
-  const context = { project: tag, notes: notes.data?.text || '', calls: records.filter(Boolean), texts: turns };
+  const context = { ...sharedFacts(consent), project: tag, notes: notes.data?.text || '', calls: records.filter(Boolean), texts: turns };
   return { context, version, revision: thread.revision };
 }
 
@@ -123,7 +124,7 @@ export async function voiceProject(store, config, generation) {
   if (!data?.enabled || !p?.enabled || generation !== p.generation) return null;
   const sms = (await store.get('texts')).data;
   const enrollment = sms?.enabled && sms.owner === config.owner ? sms.at : undefined;
-  const { context } = await projectContext(store, config, p.active, Date.now(), enrollment, p);
+  const { context } = await projectContext(store, config, p.active, Date.now(), enrollment, p, data);
   return { tag: p.active, context };
 }
 
@@ -170,13 +171,17 @@ export async function projectReply(text, config, store, enrollment, enrolled, an
   const question = input.slice(match?.[0].length || 0).trim();
   if (!p.tags.includes(tag)) return 'Unknown project. Text #projects for your tags.';
   if (photo && !p.photos) return 'Photo analysis is off. Enable it in Calls & chats.';
-  const current = async () => await enrolled() && (await store.get('consent')).data?.library?.generation === p.generation;
+  const current = async () => {
+    if (!await enrolled()) return false;
+    const state = (await store.get('consent')).data;
+    return state?.library?.generation === p.generation && profileVersion(state) === profileVersion(data);
+  };
   const changed = 'Project settings changed. Please retry.';
   const setFocus = (alarm = false) => change(store, 'sms_focus', () => ({
     generation: p.generation, enrollment, at: now, tag, alarm
   }), daySeconds);
   if (!photo && /^#memory$/i.test(question)) {
-    const { context } = await projectContext(store, config, tag, now, enrollment, p);
+    const { context } = await projectContext(store, config, tag, now, enrollment, p, data);
     if (!await current()) return changed;
     return '#' + tag + ' memory is on. ' + context.texts.length / 2 + ' recent exchanges, ' +
       context.calls.length + ' recent call excerpts. ' + (context.notes ? 'Saved notes available.' : 'No saved notes yet.') +
@@ -185,7 +190,7 @@ export async function projectReply(text, config, store, enrollment, enrolled, an
   if (remember) {
     let note = question;
     if (!note) {
-      const { context } = await projectContext(store, config, tag, now, enrollment, p);
+      const { context } = await projectContext(store, config, tag, now, enrollment, p, data);
       const last = context.texts.at(-1);
       if (last?.role !== 'assistant') return 'No recent answer in #' + tag + '. Text #remember followed by the fact to save.';
       note = 'Previous AEGIS reply: ' + last.content;
@@ -215,7 +220,7 @@ export async function projectReply(text, config, store, enrollment, enrolled, an
     await setFocus();
     return 'Now texting in #' + tag + '. Send another tag to switch.';
   }
-  const { context, version, revision } = await projectContext(store, config, tag, now, enrollment, p);
+  const { context, version, revision } = await projectContext(store, config, tag, now, enrollment, p, data);
   if (!await current()) return changed;
   const image = photo ? await photo() : undefined;
   const prompt = question || 'Describe the colors and how the clothing coordinates.';
@@ -235,13 +240,14 @@ export async function projectReply(text, config, store, enrollment, enrolled, an
 // The short cross-tool conversation must follow the active SMS project.
 // Never pass notebook contents, call records or the project PIN to routing.
 export async function smsScope(store, config, enrollment) {
-  const library = (await store.get('consent')).data?.library;
+  const consent = (await store.get('consent')).data;
+  const library = consent?.library;
   if (!library?.enabled && !library?.textOnly) {
     return { key: 'default', prior:recent((await store.get('text_context')).data, enrollment, Date.now()) };
   }
   const { tag } = await focusFor(store, library, enrollment, Date.now());
   const [note, thread] = await Promise.all([store.get(noteKey(config, tag)), store.get(threadKey(config, tag))]);
-  const version = note.data?.version || '';
+  const version = (note.data?.version || '') + profileVersion(consent);
   const prior = thread.data?.version === version ? recent(thread.data, enrollment, Date.now(), lifetime(library)) : [];
   return { key: digest(config, JSON.stringify([library.generation, tag, version])), tag, prior };
 }

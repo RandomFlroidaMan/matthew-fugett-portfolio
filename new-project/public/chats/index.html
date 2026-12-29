@@ -95,6 +95,46 @@
       </details>
     </section>
     <section class="feature">
+      <details id="shared">
+        <summary>Shared memory <span id="factBadge">Manage</span></summary>
+        <p>Keep preferences across projects until you remove them. Only details you explicitly save go here.</p>
+        <div id="factState" class="status" role="status"></div>
+        <div id="factEditor" hidden>
+          <label for="facts">One preference per line</label>
+          <textarea id="facts" rows="5" placeholder="Use plain color names and describe where each item is."></textarea>
+          <small>Up to 30 lines, 300 characters each. Edit a line to correct it or remove it and save to delete. Keep financial details and secrets out.</small>
+          <label class="choice"><input id="useFacts" type="checkbox"> Use these preferences across my enabled projects</label>
+          <small>Stored encrypted in Twilio Sync. Shared with OpenAI for project answers and enabled PIN calls. Removing facts starts fresh text context. Previously saved calls and project notes stay separate.</small>
+          <div class="row"><button class="primary" id="saveFacts">Save preferences</button><button id="reloadFacts">Reload</button></div>
+          <p>Once enabled, text “Remember across projects that I prefer short morning updates.”</p>
+        </div>
+      </details>
+    </section>
+    <section class="feature">
+      <details id="watchdog">
+        <summary>Watchdog <span id="watchBadge">Check status</span></summary>
+        <p>Check wake-up calls, reminders, texting and Gmail jobs every five minutes. Check Twilio routing, Gmail access and the OpenAI model list every 30 minutes.</p>
+        <div id="watchState" class="status" role="status"></div>
+        <div id="watchChecks"></div>
+        <div class="row"><button id="probeWatch">Run one check</button><button id="refreshWatch">Refresh status</button></div>
+        <label class="choice"><input id="watchAlerts" type="checkbox"> Text my enrolled number about problems</label>
+        <small>Monitoring uses Vercel Queues and Twilio Sync. SMS charges may apply. No test calls, generated answers or email changes. Keep a separate alarm. These checks cannot guarantee delivery.</small>
+        <div class="row"><button class="primary" id="startWatch">Start monitoring</button><button id="stopWatch" hidden>Stop monitoring</button></div>
+        <details id="externalHealth" class="tips" hidden>
+          <summary>Outside monitoring</summary>
+          <p>An independent uptime service can check this address every five minutes. Set the authorization header in its private settings. A healthy check returns 204. If AEGIS stops responding, have the monitor notify you separately.</p>
+          <button id="getHealth">Show read-only connection details</button>
+          <textarea id="watchAuth" rows="5" readonly hidden aria-label="Health endpoint and authorization"></textarea>
+          <small>Keep this token private. Restarting or stopping monitoring revokes it.</small>
+        </details>
+      </details>
+    </section>
+    <section id="mediaHub">
+      <h2>Media hub</h2>
+      <p>Play videos, music and photos from a folder or external drive. Files stay on this device.</p>
+      <div class="row"><a href="/media/index.html" target="_blank" rel="noopener">Open player ↗</a><a href="/media/index.html" download="AEGIS-Media.html">Save offline player</a></div>
+    </section>
+    <section class="feature">
       <details id="commute">
         <summary>Morning commute <span id="routeBadge">Set up</span></summary>
         <p>Compare drives to work and hear when to leave on the first scheduled wake-up call. Saving a commute doesn’t schedule a call.</p>

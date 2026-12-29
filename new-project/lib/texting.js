@@ -1,3 +1,4 @@
+import { saveSharedText } from './profile.js';
 import { controlResearch } from './mail-research.js';
 import { trace, failureKind } from './mail-diagnostics.js';
 import { directAlert, alertRequest } from './mail-alerts.js';
@@ -130,6 +131,10 @@ export async function replyToText(fields, config, store, generate, defer) {
     try {
       // Explicit controls retain their exact semantics. Everything conversational
       // reaches the same context-aware planner before any legacy intent matcher.
+      if (!media && /shared memory|across .*projects/i.test(text)) {
+        const saved = await saveSharedText(text,store,enrolled);
+        if (saved) return await enrolled() ? saved : undefined;
+      }
       if (forget) await controlResearch(store,'forget');
       if (forget || media || /^#/.test(text)) {
         await change(store, 'agent_dialog', () => ({}), 900);

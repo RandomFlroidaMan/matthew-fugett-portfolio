@@ -29,6 +29,10 @@
     "api/realtime.js": {
       "maxDuration": 300
     },
+    "api/watchdog-worker.js": {
+      "maxDuration": 120,
+      "experimentalTriggers": [{ "type": "queue/v2beta", "topic": "aegis-health" }]
+    },
     "api/wake-worker.js": {
       "experimentalTriggers": [
         {

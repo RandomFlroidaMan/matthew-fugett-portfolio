@@ -140,3 +140,8 @@ h2 { margin-right:auto; }
 #research details { margin-top:1rem; }
 #mailEvents { max-height:15rem; overflow:auto; }
 #copyResult textarea { width:100%; min-height:8rem; box-sizing:border-box; }
+#watchChecks div { display:flex; justify-content:space-between; gap:.7rem; font-size:.9rem; padding:.4rem 0; border-bottom:1px solid #e1e9e4; }
+#watchChecks strong { color:var(--accent); }
+#watchChecks .issue { color:#923b10; }
+#watchChecks:not(:empty),#watchAuth { margin:1rem 0; }
+#mediaHub a { font-weight:650; font-size:.9rem; margin-right:1rem; }

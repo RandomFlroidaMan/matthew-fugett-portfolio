@@ -1,0 +1,238 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex,nofollow">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src blob:; media-src blob:; base-uri 'none'; form-action 'none'">
+<title>AEGIS · Media</title>
+<style>
+:root{font:16px/1.5 system-ui,sans-serif;background:#f7f8f4;color:#132f38;--green:#05645d;--line:#d6e0da}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+body{width:min(94%,1020px);margin:auto;padding:1.2rem 0 3rem}
+header,.row,.brand,.nav{display:flex;align-items:center;flex-wrap:wrap;gap:.6rem}
+header{justify-content:space-between;margin-bottom:1.2rem}
+.brand{font-size:1rem;letter-spacing:.22em;font-weight:800}
+button,input,select{font:inherit;color:inherit;min-width:0;border:1px solid var(--line);border-radius:.65rem;padding:.65rem .9rem;background:white}
+button,select{cursor:pointer;font-weight:600;font-size:.91rem}
+button:hover{background:#e2f0eb}
+button:disabled{opacity:.45;cursor:default}
+button:focus-visible,input:focus-visible,select:focus-visible{outline:3px solid #cc9a25;outline-offset:2px}
+.primary{background:var(--green);color:white;border-color:var(--green)}
+.primary:hover{background:#044943}
+#stage{background:#092f35;color:white;border-radius:1.35rem;position:relative;overflow:hidden;min-height:18rem;display:grid;place-items:center}
+#art{position:absolute;width:100%;height:100%;inset:0}
+#intro{position:relative;padding:clamp(1.3rem,5vw,4rem);justify-self:start}
+h1{margin:.4rem 0;font:500 clamp(2.4rem,5vw,4.4rem)/1 Georgia,serif}
+h2{font-size:1.15rem;line-height:1.3;overflow-wrap:anywhere;margin:.3rem 0}
+p{margin:.45rem 0}
+#intro p{max-width:22rem;color:#e3f0eb;margin:1rem 0}
+.eyebrow{font-weight:700;letter-spacing:.18em;font-size:.72rem;text-transform:uppercase;color:#f8dc9c}
+#stage button{color:#123b3e}
+video,#image{display:block;width:100%;height:min(56vw,62vh);object-fit:contain;background:#071e23}
+#stage audio{width:min(90%,30rem);margin:1rem}
+#music{width:100%;position:relative;text-align:center;padding:2rem}
+#music h2{font:2rem Georgia,serif;max-width:90%;margin:1rem auto}
+.nav{justify-content:space-between;padding:1rem 0;gap:.8rem}
+.nav>div:first-child{flex:1;min-width:min(100%,14rem)}
+#filters{margin:1.4rem 0 .8rem;border-top:1px solid var(--line);padding-top:1.25rem}
+#find{flex:1;min-width:9rem}
+#list{padding:0;margin:0;list-style:none}
+#list button{width:100%;text-align:left;display:flex;align-items:center;gap:.8rem;border:0;background:transparent;border-radius:0;border-bottom:1px solid var(--line);padding:.8rem}
+#list button:hover,#list button[aria-current=true]{background:#e5f1ec}
+#list button[aria-current=true]{box-shadow:inset 4px 0 var(--green)}
+#list span{min-width:0;overflow-wrap:anywhere}
+#list .type{font-weight:700;color:var(--green);font-size:.72rem;min-width:4rem;letter-spacing:.06em;text-transform:uppercase}
+#list small,small,#status{color:#526b70;font-size:.83rem;font-weight:450;display:block;overflow-wrap:anywhere}
+#list .size{margin-left:auto;white-space:nowrap;flex-shrink:0}
+#page{justify-content:center;padding:1rem 0}
+#status{margin:.65rem 0;min-height:1rem}
+footer{border-top:1px solid var(--line);margin-top:1.2rem;padding:1rem 0}
+label{font-size:.88rem}
+input[type=checkbox]{accent-color:var(--green)}
+@media(max-width:580px){#art{left:34%}#intro{background:linear-gradient(90deg,#072e35 2%,#072e35e0 42%,transparent);width:100%}body{width:92%}#stage{min-height:14rem}header{gap:.9rem}button,select{font-size:.82rem;padding:.65rem}#filters{margin-top:1rem}#list .size{display:none}#list button{padding:.7rem .35rem}#list .type{font-size:.64rem;min-width:3.2rem}#intro p{font-size:.88rem;max-width:70%}}
+</style>
+</head>
+<body>
+<header>
+  <div class="brand"><svg width="28" height="34" viewBox="0 0 30 34" aria-hidden="true"><path fill="#09675f" d="M15 0 29 5v9q0 12-14 20Q1 26 1 14V5Z"/><path fill="white" d="M6 21 15 6l9 15h-4l-5-9-5 9Zm6 0 3-5 3 5Z"/></svg>AEGIS</div>
+  <div class="row"><button id="folder" class="primary">Add folder</button><button id="choose">Add files</button><button id="clear" hidden>Clear library</button></div>
+</header>
+<input hidden id="folderInput" type="file" webkitdirectory multiple>
+<input hidden id="fileInput" type="file" accept="video/*,audio/*,image/*" multiple>
+<main>
+<div id="stage">
+  <svg id="art" viewBox="0 0 1000 330" preserveAspectRatio="xMaxYMid slice" aria-hidden="true">
+    <defs>
+      <linearGradient id="horizon" x1="0" y1="0" x2=".16" y2="1"><stop stop-color="#062e37"/><stop offset=".68" stop-color="#47847c"/><stop offset="1" stop-color="#f6d697"/></linearGradient>
+      <linearGradient id="shade"><stop stop-color="#072e35"/><stop offset=".43" stop-color="#082f35" stop-opacity=".76"/><stop offset=".86" stop-color="#082f35" stop-opacity="0"/></linearGradient>
+    </defs>
+    <path fill="url(#horizon)" d="M0 0h1000v330H0z"/>
+    <g fill="#ffe6b2"><circle cx="801" cy="184" r="118" opacity=".07"/><circle cx="801" cy="184" r="91" opacity=".12"/><circle cx="801" cy="184" r="64"/><circle cx="525" cy="68" r="2"/><circle cx="651" cy="104" r="1.5"/><circle cx="906" cy="57" r="1.6"/><circle cx="732" cy="42" r="1"/></g>
+    <path fill="#386c68" d="M0 230 490 170 560 202 625 166 661 180 712 219 822 205 938 136 1000 174V330H0Z"/>
+    <path fill="#204f53" d="M0 250 373 151 490 221 636 260 811 232 1000 178V330H0Z"/>
+    <path fill="#0b373e" d="M0 250Q400 196 620 271T1000 232V330H0Z"/>
+    <path fill="url(#shade)" d="M0 0h1000v330H0z"/>
+  </svg>
+  <div id="intro"><span class="eyebrow">Local library</span><h1>Media hub</h1>
+    <p>Choose a folder on this device or a connected drive. Your files stay right here.</p>
+    <button id="begin">Choose media</button>
+  </div>
+  <div id="music" hidden><span class="eyebrow">Now playing</span><h2 id="song"></h2><audio controls preload="metadata"></audio></div>
+  <video controls playsinline preload="metadata" hidden></video>
+  <img id="image" hidden alt="">
+</div>
+<div class="nav" id="transport" hidden>
+  <div><h2 id="title"></h2><small id="path"></small></div>
+  <div class="row"><button id="prev">Previous</button><button id="next">Next</button><button id="close">Close</button></div>
+</div>
+<div class="row" id="filters"><input type="search" id="find" aria-label="Search media" placeholder="Search by title or folder">
+<select id="kind" aria-label="Media type"><option value="">All media</option><option>Video</option><option>Audio</option><option>Photo</option></select>
+<select id="sort" aria-label="Sort order"><option value="title">A–Z</option><option value="new">Newest</option><option value="size">Largest</option></select></div>
+<p id="status" role="status">Add videos, music or photos to get started.</p>
+<ul id="list"></ul>
+<div class="row" id="page" hidden><button id="back">Previous page</button><span id="range"></span><button id="more">Next page</button></div>
+</main>
+<footer>
+<div class="row"><label><input id="autoplay" type="checkbox"> Play next automatically</label>
+<label><input id="resume" type="checkbox"> Remember playback on this device</label><button id="erase">Clear positions</button></div>
+<small>Reopen the folder after closing this page. Playback positions are optional and stored only in this browser. Supported formats depend on your browser. Clearing the library never deletes files.</small>
+</footer>
+<script>
+'use strict';
+const $=id=>document.getElementById(id);
+const library=new Map(), size=60, collator=new Intl.Collator(undefined,{numeric:true,sensitivity:'base'});
+let visible=[], page=0, active, url, player, positions={};
+const storageKey='aegis.playback.v1';
+try{
+  const data=JSON.parse(localStorage.getItem(storageKey));
+  if(data && typeof data==='object'){ positions=data; $('resume').checked=true; }
+}catch{}
+const kinds={Video:/\.(mp4|webm|m4v|mov|mkv|ogv|avi)$/i,Audio:/\.(mp3|aac|m4a|ogg|opus|wav|flac|weba|oga)$/i,Photo:/\.(jpe?g|png|webp|avif|gif|bmp|heic|heif)$/i};
+function add(input){
+  let skipped=0;
+  for(const file of input.files){
+    const kind=Object.keys(kinds).find(k=>kinds[k].test(file.name));
+    if(!kind){skipped++;continue;}
+    const path=file.webkitRelativePath || file.name;
+    const key=JSON.stringify([path,file.size,file.lastModified]);
+    library.set(key,{key,file,kind,path,title:file.name.replace(/\.[^.]+$/,'')});
+  }
+  input.value='';
+  filter();
+  if(skipped) $('status').textContent+=' · '+skipped+' unsupported files skipped';
+}
+$('folder').hidden=!('webkitdirectory' in $('folderInput'));
+$('folder').onclick=()=>$('folderInput').click();
+$('choose').onclick=$('begin').onclick=()=>$('fileInput').click();
+for(const id of ['folderInput','fileInput']) $(id).onchange=()=>add($(id));
+function filter(){
+  const query=$('find').value.trim().toLocaleLowerCase();
+  visible=Array.from(library.values()).filter(x=>(!$('kind').value||$('kind').value===x.kind)&&x.path.toLocaleLowerCase().includes(query));
+  visible.sort((a,b)=>$('sort').value==='size'?b.file.size-a.file.size:$('sort').value==='new'?b.file.lastModified-a.file.lastModified:collator.compare(a.title,b.title));
+  page=0;
+  draw();
+}
+function draw(){
+  const n=visible.length, start=page*size;
+  $('status').textContent=library.size?n+' of '+library.size+' items'+(n?'':' · Clear your filters to see more.'):'Choose media on this device or a connected drive.';
+  $('clear').hidden=!library.size;
+  $('page').hidden=n<=size;
+  $('back').disabled=page===0;
+  $('more').disabled=start+size>=n;
+  $('range').textContent=(page+1)+' / '+Math.ceil(n/size);
+  $('list').replaceChildren();
+  for(const item of visible.slice(start,start+size)){
+    const li=document.createElement('li'),button=document.createElement('button');
+    const type=document.createElement('span'),caption=document.createElement('span'),path=document.createElement('small'),bytes=document.createElement('small');
+    type.className='type';
+    type.textContent=item.kind;
+    caption.textContent=item.title;
+    path.textContent=item.path;
+    caption.append(path);
+    bytes.className='size';
+    bytes.textContent=(item.file.size/1048576).toFixed(1)+' MB';
+    button.append(type,caption,bytes);
+    button.setAttribute('aria-current',String(item.key===active?.key));
+    button.onclick=()=>openItem(item);
+    li.append(button);
+    $('list').append(li);
+  }
+  const i=visible.findIndex(x=>x.key===active?.key);
+  $('prev').disabled=i<=0;
+  $('next').disabled=i<0 || i+1>=n;
+}
+function save(){
+  if(!$('resume').checked || !player || !active || !Number.isFinite(player.currentTime))return;
+  if(player.ended || player.currentTime<1)delete positions[active.key];
+  else positions[active.key]=player.currentTime;
+  try{ localStorage.setItem(storageKey,JSON.stringify(positions)); }catch{$('status').textContent='Could not save playback in this browser.';}
+}
+function closeItem(){
+  save();
+  if(player){player.onloadedmetadata=player.onerror=player.onended=player.onpause=null;player.pause();player.removeAttribute('src');player.load();}
+  player=null;
+  $('image').removeAttribute('src');
+  if(url)URL.revokeObjectURL(url);
+  url=active=null;
+  $('image').hidden=$('music').hidden=document.querySelector('video').hidden=$('transport').hidden=true;
+  $('intro').hidden=false;
+  $('art').removeAttribute('hidden');
+  $('title').textContent=$('path').textContent=$('song').textContent=$('image').alt='';
+}
+function openItem(item){
+  closeItem();
+  active=item;
+  url=URL.createObjectURL(item.file);
+  $('intro').hidden=true;
+  $('transport').hidden=false;
+  $('art').toggleAttribute('hidden',item.kind!=='Audio');
+  $('title').textContent=item.title;
+  $('path').textContent=item.path;
+  const failed=()=>{if(active===item)$('status').textContent='Could not play this file. Check the drive connection and browser format support.';};
+  draw();
+  if(item.kind==='Photo'){
+    $('image').hidden=false;
+    $('image').alt=item.title;
+    $('image').onerror=failed;
+    $('image').src=url;
+  }else{
+    player=document.querySelector(item.kind==='Audio'?'audio':'video');
+    if(item.kind==='Audio'){$('song').textContent=item.title;$('music').hidden=false;}
+    player.hidden=false;
+    player.onloadedmetadata=()=>{
+      const position=positions[item.key];
+      if($('resume').checked && position>0 && position<player.duration)player.currentTime=position;
+    };
+    player.onpause=save;
+    player.onended=()=>{save();if($('autoplay').checked)move(1);};
+    player.onerror=failed;
+    player.src=url;
+    player.play().catch(e=>{if(e.name==='NotAllowedError')$('status').textContent='Press Play to start.';});
+  }
+  $('stage').scrollIntoView({block:'nearest'});
+}
+function move(step){
+  const index=visible.findIndex(x=>x.key===active?.key);
+  if(index<0 || !visible[index+step])return;
+  page=Math.floor((index+step)/size);
+  openItem(visible[index+step]);
+}
+$('close').onclick=()=>{closeItem();draw();};
+$('prev').onclick=()=>move(-1);
+$('next').onclick=()=>move(1);
+$('back').onclick=()=>{page--;draw();};
+$('more').onclick=()=>{page++;draw();};
+$('clear').onclick=()=>{closeItem();library.clear();$('find').value=$('kind').value='';filter();};
+$('find').oninput=$('kind').onchange=$('sort').onchange=filter;
+$('erase').onclick=()=>{
+  positions={};
+  $('resume').checked=false;
+  try{localStorage.removeItem(storageKey);$('status').textContent='Saved playback positions cleared.';}catch{$('status').textContent='Storage is unavailable.';}
+};
+$('resume').onchange=()=>{if(!$('resume').checked)$('erase').click();};
+window.addEventListener('pagehide',closeItem);
+</script>
+</body>
+</html>

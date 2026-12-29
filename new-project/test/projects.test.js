@@ -278,3 +278,46 @@ test('model receives prior project texts as alternating turns and notes as backg
     assert.equal(params.store,false);
   } finally { delete process.env.OPENAI_API_KEY; }
 });
+
+test('explicit persistent memory follows enabled projects and PIN calls without sharing project notes or resetting threads on append',async()=>{
+  const {store,run,enable,sms}=fixture();
+  const fact='Use positions as well as colors.';
+  await assert.rejects(run('profile-save',{enabled:true,version:null,facts:[fact]}),/Enable project/);
+  await enable();
+  await run('consent',{enabled:true});
+  await sms('#remember #outfit dark boots');
+  await sms('#spanish First question',async()=> 'First reply');
+  const profile=await run('profile-save',{enabled:true,version:null,facts:[fact]});
+  assert.equal(JSON.stringify(profile).includes(pin),false);
+  const generation=(await store.get('consent')).data.library.generation;
+  await sms('A follow-up',async(_,context)=>{
+    assert.deepEqual(context.sharedPreferences,[fact]);
+    assert.equal(context.notes,'');
+    assert.equal(context.texts.at(-1).content,'First reply');
+    return 'Saved context applied';
+  });
+  const voice=await voiceProject(store,config,generation);
+  assert.deepEqual(voice.context.sharedPreferences,[fact]);
+  assert.equal(voice.context.notes,'dark boots');
+  await assert.rejects(run('profile-save',{enabled:true,version:null,facts:[]}),/changed/);
+  const paused=await run('profile-save',{enabled:false,version:profile.version,facts:[fact]});
+  assert.equal((await voiceProject(store,config,generation)).context.sharedPreferences,undefined);
+  await sms('#spanish Another question',async(_,context)=>{
+    assert.deepEqual(context.texts,[]);
+    assert.equal(context.sharedPreferences,undefined);
+    return 'New thread';
+  });
+  await run('profile-save',{enabled:false,version:paused.version,facts:[]});
+  assert.deepEqual((await run('profile-read')).facts,[]);
+  assert.equal((await run('memory-read',{tag:'outfit'})).notes,'dark boots');
+});
+
+test('shared preferences reject obvious secrets, money, bulk data and stale writes',async()=>{
+  const {run,enable}=fixture();
+  await enable();
+  for (const value of ['My bank balance is 5','PIN 123456','123-45-6789','x'.repeat(301),'line\nbreak']) {
+    await assert.rejects(run('profile-save',{enabled:true,version:null,facts:[value]}),RangeError);
+  }
+  await assert.rejects(run('profile-save',{enabled:true,version:null,facts:Array.from({length:31},(_,i)=>'test '+i)}),/full/);
+  assert.equal((await run('profile-read')).version,null);
+});

@@ -1,3 +1,5 @@
+import { watchPanel } from '../lib/watchdog.js';
+import { profilePanel } from '../lib/profile.js';
 import { diagnostics } from '../lib/mail-diagnostics.js';
 import { controlResearch, researchStatus } from '../lib/mail-research.js';
 import { alertPanel } from '../lib/mail-alerts.js';
@@ -81,6 +83,15 @@ export async function manage(body, config, store, queue, now = Date.now()) {
     case 'commute-save':
     case 'commute-clear':
       return commute(body, store, now);
+    case 'watch-read':
+    case 'watch-start':
+    case 'watch-check':
+    case 'watch-stop':
+    case 'watch-token':
+      return watchPanel(body,config,store,queue,now);
+    case 'profile-read':
+    case 'profile-save':
+      return profilePanel(body,store);
     case 'memory-read':
     case 'memory-save':
     case 'memory-settings':

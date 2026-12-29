@@ -2469,3 +2469,18 @@ test('Gmail links reject stale selections and malformed provider references',asy
   assert.match(await send('Gmail link for 1'),/recent list/);
   assert.equal(calls.length,before);
 });
+
+test('signed owner texts can explicitly save shared facts without passing them to the planner or paid tools',async t=>{
+  const {post,send,store,flags}=await smsFixture(t);
+  const command='Remember across projects that I prefer plain color names.';
+  assert.match(await send(command),/paused/);
+  await post('desk','memory-settings',undefined,env.AEGIS_ACCESS_KEY,{textOnly:true,active:'general',enabled:false,photos:false});
+  assert.equal((await post('desk','profile-save',undefined,env.AEGIS_ACCESS_KEY,{enabled:true,version:null,facts:[]})).status,200);
+  assert.match(await send(command),/Saved in shared/);
+  assert.match(await send(command),/already/);
+  assert.match(await send('Save in my shared memory: debit card ending in 5555'),/financial/);
+  assert.equal(flags.plans,undefined);
+  assert.deepEqual((await store.get('consent')).data.profile.facts,['I prefer plain color names.']);
+  assert.equal((await post('desk','profile-read',undefined,'invalid')).status,401);
+  assert.equal((await post('desk','watch-read',undefined,'invalid')).status,401);
+});
