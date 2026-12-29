@@ -63,7 +63,7 @@ export function alertMatches(item, row) {
   return words(item.topic).every(w => tokens.has(w));
 }
 
-async function permissions(config, store, item) {
+export async function gmailTextPermission(config, store, item) {
   const [{data:texts},{data:settings},{data:grant}] = await Promise.all(
     ['texts','office_settings','mail_gmail'].map(name => store.get(name)));
   if (!texts?.enabled || texts.owner !== config.owner || !texts.service || !Number.isFinite(texts.at)) {
@@ -116,7 +116,7 @@ export async function alertPanel(body, config, store, queue, now = Date.now()) {
   }
   if (body.action !== 'gmail-alert-add') throw new RangeError('Unknown alert action.');
   const filter = filters(body);
-  const scope = await permissions(config,store);
+  const scope = await gmailTextPermission(config,store);
   const item = { ...filter, ...scope, id:randomUUID(), start:now, expires:now + 14 * day, status:'watching', tick:0 };
   const duplicate = data => data?.items.find(i => active(i,now) && i.link === item.link &&
     i.enrollment === item.enrollment && i.service === item.service &&
@@ -142,7 +142,7 @@ export async function alertPanel(body, config, store, queue, now = Date.now()) {
     if (link !== item.link) throw new Error();
     await gmailAlertPage(access,query(item),null,true);
   } catch { throw new RangeError('I couldn’t verify Gmail search. Check Gmail access in the dashboard. No alert started.'); }
-  await permissions(config,store,item);
+  await gmailTextPermission(config,store,item);
   // Enqueue first. Uncommitted IDs have no authority and are ignored by the worker.
   try { await enqueue(config,queue,item.id,0); }
   catch (error) { throw new RangeError(queueReason(error) + ' No alert started.'); }
@@ -182,7 +182,7 @@ export async function deliverAlert(config, open, job, now = Date.now(), queue) {
   const item = (await store.get(key)).data?.items.find(i => i.id === job.id);
   if (!item || !active(item,now) || item.tick !== job.tick) return;
   const stop = () => transition(store,item,{status:'stopped',cursor:null});
-  try { await permissions(config,store,item); }
+  try { await gmailTextPermission(config,store,item); }
   catch (err) { if (err instanceof RangeError) return stop(); throw err; }
   let page;
   try {
@@ -198,7 +198,7 @@ export async function deliverAlert(config, open, job, now = Date.now(), queue) {
     await enqueue(config,queue,item.id,item.tick + 1,page.next ? 15 : interval);
     return transition(store,item,{tick:item.tick + 1, attempted:now, checked:now, retry:false, cursor:page.next, skipped:page.skipped});
   }
-  try { await permissions(config,store,item); }
+  try { await gmailTextPermission(config,store,item); }
   catch (err) { if (err instanceof RangeError) return stop(); throw err; }
   if (!await transition(store,item,{ status:'sending', checked:now, retry:false, cursor:null })) return;
   // A timeout after Twilio accepts an SMS is ambiguous. Never blindly resend.

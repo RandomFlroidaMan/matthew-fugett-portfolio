@@ -147,6 +147,25 @@
         </div>
       </details>
     </section>
+    <section id="research">
+      <div class="row"><h2>Gmail searches by text</h2><button id="checkResearch">Refresh status</button></div>
+      <p>Try “Search all my Gmail thoroughly for the signed lease and text me what you find.” AEGIS checks Primary unless you specify another view.</p>
+      <div class="status" role="status" id="researchState">Refresh to see the latest background search.</div>
+      <button id="stopResearch" hidden>Cancel search</button>
+      <small>Unanswered questions can continue after three pages. Background searches check up to 100 more messages or 30 minutes. They can read email text and filenames. OpenAI and SMS charges may apply.</small>
+      <details id="diagnostics">
+        <summary>Private diagnostics</summary>
+        <p>Test Gmail access without changing mail or sending a text. The report includes setup, times, counts and errors. It omits message content, searches, addresses and credentials.</p>
+        <div class="row">
+          <button id="probeGmail" class="primary">Test Gmail access</button>
+          <button id="copyReport" hidden>Copy diagnostic report</button>
+        </div>
+        <p id="probeResult" role="status"></p>
+        <p id="copyResult" role="status"></p>
+        <div id="mailEvents"></div>
+        <small>Up to 30 events from the past 24 hours. “Accepted” means Twilio accepted a text for sending. Delivery to your phone is unconfirmed.</small>
+      </details>
+    </section>
     <form id="gmailAlerts">
       <div class="row"><h2>Gmail alerts</h2><button type="button" id="listAlerts">Refresh alerts</button></div>
       <p>Get one text when a new email matches. Use any field or combine them to narrow the search.</p>

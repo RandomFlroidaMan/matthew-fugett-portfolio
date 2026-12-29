@@ -1,3 +1,5 @@
+import { controlResearch } from './mail-research.js';
+import { trace, failureKind } from './mail-diagnostics.js';
 import { directAlert, alertRequest } from './mail-alerts.js';
 import { directReminder, reminderRequest } from './reminders.js';
 import { inOrder } from './text-memory.js';
@@ -128,6 +130,7 @@ export async function replyToText(fields, config, store, generate, defer) {
     try {
       // Explicit controls retain their exact semantics. Everything conversational
       // reaches the same context-aware planner before any legacy intent matcher.
+      if (forget) await controlResearch(store,'forget');
       if (forget || media || /^#/.test(text)) {
         await change(store, 'agent_dialog', () => ({}), 900);
       } else if (!generate && !/^CONFIRM(?:\s+[0-9a-f]{6})?$/i.test(text)) {
@@ -135,6 +138,7 @@ export async function replyToText(fields, config, store, generate, defer) {
           dialog = await conversation(text, { config, store, enrollment:data.at, enrolled });
           route = await dialog.run(watch);
         } catch (error) {
+          await trace(store,'planner',failureKind(error));
           // Keep deterministic operations available during a model outage.
           if (!watch && !direct && !officeIntent(text) && !/\b(?:wake|alarm|call me|stop mornings|remember)\b/i.test(text)) throw error;
         }
@@ -183,9 +187,14 @@ export async function replyToText(fields, config, store, generate, defer) {
   if (!defer) return processText();
   // Return empty TwiML promptly. The model may take longer than Twilio's webhook timeout.
   async function send(body) {
-    if (body && await enrolled()) await store.client.messages.create({
-      messagingServiceSid: data.service, from: config.from, to: config.owner, body
-    });
+    if (!body || !await enrolled()) return;
+    let accepted = false;
+    try {
+      const message = await store.client.messages.create({
+        messagingServiceSid: data.service, from: config.from, to: config.owner, body
+      });
+      accepted = !!message.sid && !['failed','undelivered','canceled'].includes(message.status);
+    } finally { await trace(store,'sms',accepted ? 'accepted' : 'unconfirmed',{background:false}); }
   }
   defer(inOrder(store, digest, async () => {
     if (await enrolled()) await send(await processText());

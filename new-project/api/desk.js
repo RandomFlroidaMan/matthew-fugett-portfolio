@@ -1,3 +1,5 @@
+import { diagnostics } from '../lib/mail-diagnostics.js';
+import { controlResearch, researchStatus } from '../lib/mail-research.js';
 import { alertPanel } from '../lib/mail-alerts.js';
 import { reminderPanel } from '../lib/reminders.js';
 import { QueueClient } from '@vercel/queue';
@@ -20,6 +22,14 @@ function summary(alarm) {
 
 export async function manage(body, config, store, queue, now = Date.now()) {
   switch (body.action) {
+    case 'mail-research-cancel':
+      await controlResearch(store,'cancel');
+      return { search:await researchStatus(store) };
+    case 'mail-diagnostics':
+    case 'mail-probe': {
+      const report = await diagnostics(config,store,body.action === 'mail-probe');
+      return { ...report, search:await researchStatus(store) };
+    }
     case 'status': {
       const [morning, test, consent] = await Promise.all(
         ['morning', 'test', 'consent'].map(key => store.get(key)));

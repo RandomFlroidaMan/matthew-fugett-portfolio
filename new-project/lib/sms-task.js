@@ -30,7 +30,7 @@ export function readTools(plan, text, env, web) {
   return tools;
 }
 
-function supported(step, messages, observations) {
+export function supported(step, messages, observations) {
   // A citation must literally occur in the result it supports. For combined
   // answers require evidence from each successful check, including Gmail.
   const sources = observations.filter(o => o.result).map(o => [o.result]);
@@ -66,6 +66,7 @@ export async function runTask({ question, text, tools, permitted, mail, deadline
       try { page = await mail.read(command, argument); }
       catch (error) {
         if (!attempts.length) throw error;
+        await mail.failure?.('lookup',error);
         failed = true;
         break;
       }
@@ -89,7 +90,11 @@ export async function runTask({ question, text, tools, permitted, mail, deadline
       step = await reviewTask({ question, ownerRequest:text, messages, attempts, observations,
         streetAddress:!!mail?.address, remainingChecks:[...tools.keys()],
         canPage:!!mail?.canPage(), canRevise:!!mail?.canRevise() });
-    } catch { failed = true; break; }
+    } catch (error) {
+      await mail?.failure?.('review',error);
+      failed = true;
+      break;
+    }
     if (!await permitted()) return;
     command = step.action;
     if (command === 'check' && tools.has(step.check)) { argument = step.check; continue; }

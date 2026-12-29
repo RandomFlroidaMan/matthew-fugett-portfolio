@@ -651,7 +651,8 @@ export async function smsSearch(config, store, name, spec, limit, cursor) {
       // references out of the numbered list used by subsequent filing commands.
       const messages = headers.filter(item => item.status === 'fulfilled' && item.value).map(item => item.value);
       const missingHeaders = headers.filter(item => item.status === 'rejected').length;
-      return { messages, missingHeaders, next: next(token), broad, link };
+      return { messages, missingHeaders, next: next(token), broad, link,
+        headerError:headers.find(h => h.status === 'rejected')?.reason };
     }
     const query = providerQuery(terms, false, unread, broad);
     const base = folder === 'all' ? allMicrosoft : inbox;

@@ -1,10 +1,13 @@
+import { startResearch, controlResearch } from './mail-research.js';
+import { trace, failureKind } from './mail-diagnostics.js';
+import { inspectPage, validateAddress } from './mail-inspection.js';
 import { plannedAlert } from './mail-alerts.js';
 import { reminderClock, smsReminder } from './reminders.js';
 import { planTurn, publicLookup, modelUsage } from './assistant.js';
 import { commuteText } from './commute.js';
-import { connection, gmailEvidence, MailError, smsInbox, smsSearch } from './mail.js';
+import { connection, MailError, smsInbox, smsSearch } from './mail.js';
 import { runTask, readTools } from './sms-task.js';
-import { mailCandidate, candidateList, mailExcerpt } from './mail-candidates.js';
+import { candidateList } from './mail-candidates.js';
 import { senderEdit, resumeMail, fileFilter, gmailFilters, isWindowChange, gmailViewName, requestedView, searchRequest, searchTerms } from './mail-search.js';
 import { officeSettings, safeRow, secretTopic } from './office.js';
 import { change } from './private.js';
@@ -111,6 +114,11 @@ async function lookup(plan, text, previous, ownerTexts, { config, store, enrollm
     list ? 'List matching messages. If no results, consider another search using fewer topic words.' : 'Summarize the selected message.');
   const road = /\b(?:on|us|highway|hwy|route)[ -]+(?:(?:us|hwy|highway|route)[ -]*)?(\d+)\b/i.exec(
     [last?.query, literal?.query, query, goal].join(' '))?.[1];
+  const background = (auto = false) => startResearch(config,store,{spec,scope,enrollment,mailbox,cursor,road,auto,
+    checked:cursor ? progress.checked : 0, missing:auto ? missing : 0, shortened:auto && truncated,
+    seen:cursor ? [...seen].slice(-96) : [], best:candidates.slice().sort((a,b)=>b.score-a.score).slice(0,3)
+      .map(c=>({...c,files:c.files.slice(0,1).map(f=>f.slice(0,75))}))});
+  if (plan.research === 'start' && !reuse && !number && !tools.size) return background();
   const canPage = () => !!cursor && pages < 3 && selected == null && !reuse;
   const canRevise = proposal => {
     if (spec.files || verifyTopic || revised || !spec.terms || reuse || selected != null || pages >= 3 || cursor) return false;
@@ -122,12 +130,8 @@ async function lookup(plan, text, previous, ownerTexts, { config, store, enrollm
   };
   const mail = {
     list, address, canPage, canRevise,
-    validateAddress(value, messages) {
-      if (value.length >= 10 && value.length <= 200 && /\d/.test(value) && !/[@/]/.test(value) &&
-          (!road || value.split(/\D+/).includes(road)) && messages.some(m => compact(m.text).includes(value))) {
-        return 'I found this address in Gmail — ' + value;
-      }
-    },
+    validateAddress(value, messages) { return validateAddress(value,messages,road); },
+    failure(stage,error) { return trace(store,stage,failureKind(error),{view:gmailView,page:pages}); },
     async read(command, argument) {
       if (command === 'revise') {
         if (!canRevise(argument)) return;
@@ -164,9 +168,11 @@ async function lookup(plan, text, previous, ownerTexts, { config, store, enrollm
         // second pass is disjoint, with the same sender, date and tab.
         cursor = page.next || (spec.files === 'prefer' ? {link:page.link,withoutFiles:true} : undefined);
         missing += page.missingHeaders || 0;
+        if (page.headerError) await trace(store,'headers',failureKind(page.headerError),{page:pages,unavailable:page.missingHeaders});
         if (page.broad) revised = true;
       }
       const messages = [];
+      let protectedCount = 0;
       const report = { query:spec.query, senders, alternative:spec.alternative, period, readState, view:viewName,
         files:spec.files, found:rows.length, more:!!cursor, unavailable:missing, revised };
       if (rows.length && (!list || spec.files || verifyTopic)) {
@@ -175,25 +181,14 @@ async function lookup(plan, text, previous, ownerTexts, { config, store, enrollm
         const eligible = targets.filter(r => !secretTopic.test(r.subject));
         if (!eligible.length && selected != null) return {reply:'These look like security messages. Open them directly in Gmail.'};
         if (!await permitted()) return;
-        const opened = eligible.length ? await gmailEvidence(config, store, eligible, folder) : [];
-        const accepted = [];
-        let unrelated = 0;
-        for (const [i, result] of opened.entries()) {
-          const value = result.value;
-          if (!value || secretTopic.test(value.text) || value.files.some(name => secretTopic.test(name))) continue;
-          const row = eligible[i];
-          const item = mailCandidate(row, value, spec);
-          if (verifyTopic && !row.exactSender && !item.topicMatch) {
-            unrelated++;
-            continue;
-          }
-          accepted.push(row);
-          candidates.push(item);
-          truncated ||= value.text.length > 10000;
-          messages.push({subject:row.subject, from:row.from, received:item.received, files:item.files,
-            text:mailExcerpt(value.text, spec.query)});
-        }
-        missing += targets.length - messages.length - unrelated;
+        const result = await inspectPage(config,store,spec,targets);
+        if (result.bodyError) await trace(store,'bodies',failureKind(result.bodyError),{page:pages,unavailable:result.failed});
+        const accepted = result.candidates.map(c => c.row);
+        messages.push(...result.messages);
+        candidates.push(...result.candidates);
+        protectedCount = result.protectedCount;
+        truncated ||= result.truncated;
+        missing += result.failed + protectedCount;
         if (list || verifyTopic) report.found = messages.length;
         if (verifyTopic && !reuse) rows = accepted;
       }
@@ -210,9 +205,21 @@ async function lookup(plan, text, previous, ownerTexts, { config, store, enrollm
         search:reuse ? last : spec, next:cursor ? { gmail:cursor } : {}
       }), ttl);
       await change(store, 'office_mail_topic', () => ({ name:'gmail', enrollment, at }), ttl);
+      await trace(store,'lookup',missing ? 'partial' : rows.length || cursor ? 'ready' : 'empty',
+        {view:gmailView,page:pages,checked:messages.length,unavailable:missing,protectedCount,more:!!cursor,
+          shortened:truncated,senders:senders.length,attachments:!!spec.files,broader:revised});
       return { report:{...report, unavailable:missing, shortened:truncated}, messages };
     },
     async finish({ answer, clarification, failed, messages, attempts }) {
+      if (!answer && !clarification && !failed && !list && !reuse && selected == null && cursor && pages === 3 &&
+          !plan.checks.length && !/\b(?:quick|first page|only the first|stop after|no background|don['’]?t continue)\b/i.test(text)) {
+        const progressText = 'I checked ' + messages.length + ' messages' + (missing ? ', ' + missing + ' unavailable' : '') + '. ';
+        try {
+          const queued = await background(true);
+          if (queued) return progressText + queued;
+        }
+        catch { await trace(store,'queue','failed'); }
+      }
       const range = period ? ' · last ' + parseInt(period,10) + ' ' +
         ({d:'day',m:'month',y:'year'})[period.at(-1)] + (parseInt(period,10) === 1 ? '' : 's') : '';
       const portion = continuing && !list && progress.checked != null ?
@@ -282,7 +289,7 @@ export async function conversation(text, env) {
   let mailPending = false, lastMail = false, pending = 0, privateTurn = true, commuteReply = false;
   const waiting = turns.length ? data.pending || 0 : 0;
   const history = { turns, reminderTimes:reminderClock(), pendingClarification:!!waiting || !!(turns.length && data.mailPending), earlierConversation:scope.prior.slice(-12), project:scope.tag, gmailEnabled:enabled, tampaTime:new Date().toLocaleString('en-US', {timeZone:'America/New_York'}),
-    matches: previous && { query: previous.search?.query, goal:previous.search?.question, address:previous.search?.address,
+    matches: previous && { backgroundResult:previous.backgroundResult, query: previous.search?.query, goal:previous.search?.question, address:previous.search?.address,
       gmailView:previous.search?.gmailView, hasMore: !!previous.next?.gmail, selected:previous.selected == null ? undefined : previous.selected + 1,
       period:previous.search?.period, senders:previous.search?.senders, readState:previous.search?.readState,
       files:previous.search?.files, progress:previous.progress, listed:previous.listed,
@@ -295,6 +302,9 @@ export async function conversation(text, env) {
   }
   async function run(explicitWatch) {
     const plan = await planTurn(text, history);
+    if (plan.research === 'status' || (plan.research === 'cancel' && /\b(cancel|stop|end|abort|quit)\b/i.test(text))) {
+      return { reply:await controlResearch(store,plan.research) };
+    }
     const active = previous?.search && data?.lastMail && turns.length;
     const edit = senderEdit(text, plan);
     if (edit && ['answer','search','next','inbox','clarify','chat','other'].includes(plan.action) &&
@@ -344,6 +354,7 @@ export async function conversation(text, env) {
         return { reply };
       }
       catch (error) {
+        await trace(store,'lookup',failureKind(error));
         const reason = error instanceof MailError ? error.message : 'I couldn’t verify the results.';
         return { reply:await fallback(plan, ownerTexts, 'Gmail lookup failed. ' + reason, enrolled) };
       }

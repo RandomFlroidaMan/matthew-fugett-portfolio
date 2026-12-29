@@ -164,6 +164,11 @@ $('login').onsubmit = task(async () => {
   $('secret').value = '';
   $('desk').hidden = $('lock').hidden = false;
   if (prefill) $('gmailAlerts').scrollIntoView();
+  if (location.hash === '#research') {
+    $('research').scrollIntoView();
+    $('diagnostics').open = true;
+    await showResearch('mail-diagnostics');
+  }
   await Promise.all([loadAlerts(), mail(), preview(), history(), location.hash === '#commute' && showCommute()]);
 });
 $('lock').onclick = () => location.reload();
@@ -292,4 +297,60 @@ $('gmailAlerts').onsubmit = task(async () => {
     $('gmailAlerts').reset();
     $('gmailAlerts').scrollIntoView();
   } catch (err) { $('alertResult').textContent = err.message; }
+});
+
+let report;
+async function showResearch(action) {
+  $('copyReport').hidden = true;
+  $('copyResult').textContent = '';
+  $('mailEvents').replaceChildren();
+  $('probeResult').textContent = '';
+  $('researchState').textContent = 'Checking…';
+  try {
+    if (action === 'mail-research-cancel') {
+      await api(action);
+      action = 'mail-diagnostics';
+    }
+    report = await api(action);
+    const {search, checks, events} = report;
+    $('stopResearch').hidden = search.status !== 'running';
+    $('researchState').textContent = search.status === 'idle' ? 'No recent background search.' :
+      [search.status, search.view === 'all' ? 'All Mail' : search.view, search.pages + ' pages',
+        search.checked + ' checked', search.missing + ' unavailable', search.skipped + ' protected',
+        search.delivery && 'Result text ' + search.delivery].filter(Boolean).join(' · ');
+    const setup = [!checks.gmailConnected && 'Connect Gmail', !checks.enrolled && 'Enable texting',
+      !checks.gmailTexts && 'Enable Gmail inbox texts'].filter(Boolean);
+    const read = checks.gmailRead === 'ready' ? 'Gmail listed and opened a message successfully.' :
+      checks.gmailRead === 'empty' ? 'Gmail responded. The inbox was empty, so I couldn’t test opening a message.' :
+      checks.gmailRead ? 'Gmail read check — ' + checks.gmailRead + '.' : '';
+    $('probeResult').textContent = [setup.length ? setup.join('. ') + '.' : 'Gmail and texting are configured.', read,
+      checks.primarySearch && 'Primary search — ' + checks.primarySearch + '.'].filter(Boolean).join(' ');
+    for (const event of events.slice().reverse()) {
+      const line = document.createElement('small');
+      line.textContent = [date(event.at), event.background && 'background', event.stage, event.outcome, event.view,
+        event.page && 'page ' + event.page, event.checked != null && event.checked + ' checked',
+        event.unavailable && event.unavailable + ' unavailable', event.more && 'more pages'].filter(Boolean).join(' · ');
+      $('mailEvents').append(line);
+    }
+    $('copyReport').hidden = false;
+  } catch (error) {
+    $('researchState').textContent = 'I couldn’t verify search status. ' + error.message;
+  }
+}
+$('checkResearch').onclick = task(() => showResearch('mail-diagnostics'));
+$('stopResearch').onclick = task(() => showResearch('mail-research-cancel'));
+$('probeGmail').onclick = task(() => showResearch('mail-probe'));
+$('copyReport').onclick = task(async () => {
+  const text = JSON.stringify(report,null,2);
+  try {
+    await navigator.clipboard.writeText(text);
+    $('copyResult').textContent = 'Report copied. You can paste it into your support chat.';
+  } catch {
+    const area = document.createElement('textarea');
+    area.readOnly = true;
+    area.value = text;
+    $('copyResult').textContent = 'Copy this report manually.';
+    $('copyResult').append(area);
+    area.select();
+  }
 });

@@ -1,3 +1,4 @@
+import { deliverResearch, researchStatus } from '../lib/mail-research.js';
 import { EventEmitter, once } from 'node:events';
 import { handleOwnerTools } from '../lib/voice-tools.js';
 import desk from '../api/desk.js';
@@ -54,7 +55,7 @@ async function setup(t) {
         if (flags.rejectModel === body.model) return Response.json({ error: { code:'model_not_found' } }, { status:404 });
         const input = JSON.parse(body.input);
         (flags.plans ||= []).push(input);
-        const plan = { action:'other', checks:[], senderEdit:'none', senderMode:'none', refineMail:false, continueMail:false, mailFiles:'none', question:'', query:'', number:0, address:false, publicQuery:'', reply:'',
+        const plan = { action:'other', checks:[], research:'none', senderEdit:'none', senderMode:'none', refineMail:false, continueMail:false, mailFiles:'none', question:'', query:'', number:0, address:false, publicQuery:'', reply:'',
           watchSender:'', watchTopic:'', watchCase:'', unread:false, gmailView:'default', operation:'none', note:'', delayMinutes:0, localTime:'', city:'Tampa', tripMode:'plan', tripDate:'', tripArrival:'', resume:false, ...flags.plan?.(input) };
         return Response.json({ object:'response', status:'completed', model:body.model, output:[{ type:'message', role:'assistant',
           content:[{ type:'output_text', text:JSON.stringify(plan) }] }] });
@@ -2193,4 +2194,209 @@ test('sender additions deduplicate case-insensitively, replacements drop old add
   await send('Now use only third@example.org');
   assert.deepEqual((await store.get('office_inbox')).data.search.senders,['third@example.org']);
   assert.ok(calls.filter(c=>c.url.pathname.endsWith('/messages')).every(c=>!c.url.searchParams.has('pageToken')));
+});
+
+async function researchFixture(t) {
+  const fixture = await agentFixture(t);
+  enableTestQueue(t);
+  const jobs = fixture.flags.jobs = [];
+  const config = privateSettings(env);
+  const deliver = index => deliverResearch(config,async()=>fixture.store,jobs[index].job);
+  return {...fixture,config,deliver,jobs};
+}
+
+test('research follows the exact cursor after 15 reads, verifies a later fact and sends one result', async t => {
+  const {flags,sequence,send,outbound,jobs,store,deliver,config,post} = await researchFixture(t);
+  const pages = [];
+  flags.list = params => {
+    pages.push(params);
+    const offset = Number(params.get('pageToken') || 0);
+    return {messages:Array.from({length:5},(_,i)=>({id:'a'+(i+offset)})), nextPageToken:String(offset+5)};
+  };
+  flags.answer = 'NONE';
+  flags.override = url => {
+    if (url.pathname.endsWith('/a19') && url.searchParams.get('format') === 'full') {
+      return Response.json({id:'a19',labelIds:['INBOX'],snippet:'The supplier deadline is June 18.'});
+    }
+  };
+  flags.review = input => input.messages.some(m=>m.text.includes('June 18')) ?
+    {action:'answer',answer:'The supplier deadline is June 18.',support:['deadline is June 18']} : {};
+  sequence.push({action:'search',query:'supplier',question:'When is the supplier deadline?'});
+  assert.match(await send('Check Primary for the supplier deadline over the last 4 months.'),/15 messages.*background/);
+  assert.equal(jobs.length,1);
+  assert.deepEqual(Object.keys(jobs[0].job).sort(),['id','kind','proof','tick']);
+  assert.equal(jobs[0].job.kind,'gmail-research');
+  assert.equal(jobs[0].deployment,'dpl_test');
+  await deliverResearch(config,()=>assert.fail('bad signature reached storage'),{...jobs[0].job,tick:4});
+  await deliver(0);
+  await deliver(0);
+  assert.deepEqual(pages.map(p=>p.get('pageToken')),[null,'5','10','15']);
+  assert.equal(new Set(pages.map(p=>p.get('q'))).size,1);
+  assert.match(pages[3].get('q'),/category:primary.*newer_than:4m/);
+  assert.equal(outbound.length,2);
+  assert.match(outbound[1].Body,/20 checked[\s\S]*deadline is June 18/);
+  assert.equal(outbound[1].To,config.owner);
+  assert.equal((await researchStatus(store)).status,'answered');
+  assert.equal((await researchStatus(store)).delivery,'accepted');
+  const report = await (await post('desk','mail-diagnostics')).json();
+  assert.ok(report.events.some(e=>e.stage==='worker' && e.checked===5));
+  assert.doesNotMatch(JSON.stringify([report,jobs]),/supplier|June|test-access|refresh-|Personal note|@|12025550102/);
+});
+
+test('research across All Mail keeps five exact senders, date and tentative files, excludes ads and repeats', async t => {
+  const {flags,sequence,send,outbound,jobs,deliver,store} = await researchFixture(t);
+  const senders = ['alpha','bravo','charlie','delta','echo'].map(n=>n+'@example.org');
+  const pages = [];
+  flags.list = p => {
+    pages.push(p);
+    if (pages.length === 1) return {messages:[{id:'a1'},{id:'a2'}],nextPageToken:'p2'};
+    if (pages.length === 2) return {messages:[{id:'a2'},{id:'a3'}]};
+    return {messages:[{id:'a4'}]};
+  };
+  flags.override = url => {
+    if (url.pathname.endsWith('/messages')) return;
+    const id = url.pathname.split('/').at(-1);
+    const sender = id === 'a1' ? 'ads@example.org' : senders[4];
+    return Response.json({id,labelIds:['CATEGORY_UPDATES'],snippet:'A project memo',payload:{
+      headers:[{name:'From',value:sender},{name:'Subject',value:'Project '+id}]}});
+  };
+  sequence.push({action:'search',research:'start',gmailView:'all',senderMode:'from',mailFiles:'prefer'});
+  assert.match(await send('Do a deep search across all Gmail for mail from '+senders.join(', ')+
+    ' for the past 4 months. Read and unread. Maybe an attachment.'),/All Mail.*background/);
+  await deliver(0);
+  await deliver(0);
+  assert.equal(jobs.length,2);
+  await deliver(1);
+  await deliver(2);
+  for (const page of pages) {
+    assert.equal(page.has('labelIds'),false);
+    for (const sender of senders) assert.ok(page.get('q').includes('from:'+sender));
+    assert.match(page.get('q'),/newer_than:4m/);
+    assert.doesNotMatch(page.get('q'),/is:(un)?read/);
+  }
+  assert.match(pages[0].get('q'),/^has:attachment/);
+  assert.match(pages[2].get('q'),/^-has:attachment/);
+  assert.equal(outbound.length,2);
+  assert.match(outbound[1].Body,/3 checked/);
+  assert.doesNotMatch(outbound[1].Body,/ads@example/);
+  assert.deepEqual((await store.get('office_inbox')).data.rows.map(r=>r.id),['a2','a3','a4']);
+  assert.equal(flags.summaryInputs.length,0);
+});
+
+test('research halts on cancellation, consent withdrawal, reconnect, forget and expiration',async t=>{
+  const {flags,sequence,send,outbound,jobs,deliver,store,post} = await researchFixture(t);
+  const link = (await store.get('mail_gmail')).data;
+  const texts = (await store.get('texts')).data;
+  let reads = 0;
+  flags.list = () => { reads++; return {}; };
+  for (const action of ['dashboard','sms','optout','revoked','reconnected','forget','expired']) {
+    sequence.push({action:'search',research:'start',query:'vendor'});
+    assert.match(await send('Search my Gmail thoroughly for vendor emails.'),/background/);
+    const index = jobs.length-1;
+    const replace = async (key,data) => store.put(key,data,(await store.get(key)).revision);
+    if (action==='dashboard') assert.equal((await post('desk','mail-research-cancel')).status,200);
+    if (action==='sms') {
+      sequence.push({action:'other',research:'cancel'});
+      assert.match(await send('Cancel my background search.'),/Canceled/);
+    }
+    if (action==='optout') await replace('texts',{...texts,enabled:false});
+    if (action==='revoked') await replace('office_settings',{mail:[]});
+    if (action==='reconnected') await replace('mail_gmail',{...link,link:'changed'});
+    if (action==='forget') await send('forget');
+    if (action==='expired') await replace('gmail_research',{...(await store.get('gmail_research')).data,expires:0});
+    const before = outbound.length;
+    await deliver(index);
+    assert.equal(outbound.length,before);
+    assert.equal(reads,0);
+    assert.notEqual((await researchStatus(store)).status,'running');
+    await replace('texts',texts);
+    await replace('office_settings',{mail:['gmail']});
+    await replace('mail_gmail',link);
+  }
+});
+
+test('research diagnostics require authentication, exercise real read path and redact failures',async t=>{
+  const {flags,post,store,calls,outbound} = await researchFixture(t);
+  assert.equal((await post('desk','mail-probe',undefined,'wrong')).status,401);
+  assert.equal(calls.length,0);
+  const response = await post('desk','mail-probe');
+  assert.equal(response.headers.get('cache-control'),'no-store');
+  const probe = await response.json();
+  assert.equal(probe.checks.gmailRead,'ready');
+  assert.equal(probe.checks.primarySearch,'ready');
+  assert.equal(calls.length,4);
+  assert.equal(calls[1].url.searchParams.get('fields'),'id');
+  assert.match(calls[2].url.searchParams.get('q'),/category:primary/);
+  assert.equal(calls[3].url.searchParams.get('format'),'metadata');
+  flags.denied=true;
+  await store.put('mail_diagnostics',{events:[{at:Date.now(),stage:'lookup',outcome:'ready',
+    query:'private detail',view:'private detail',checked:'private detail'}]},(await store.get('mail_diagnostics')).revision);
+  const report = await (await post('desk','mail-probe')).json();
+  assert.equal(report.checks.gmailRead,'denied');
+  assert.equal(report.events.at(-1).outcome,'denied');
+  assert.doesNotMatch(JSON.stringify(report),/private detail|ab1|test-access|refresh/);
+  assert.equal(outbound.length,0);
+  flags.denied=false;
+  flags.list = ()=>({});
+  assert.equal((await (await post('desk','mail-probe')).json()).checks.gmailRead,'empty');
+});
+
+test('research retries transient failures on the same cursor and never reports an outage as zero matches',async t=>{
+  const {flags,sequence,send,deliver,outbound,store,jobs} = await researchFixture(t);
+  sequence.push({action:'search',research:'start',query:'purchase'});
+  await send('Run a deep Gmail search for purchase.');
+  flags.override = url => url.pathname.endsWith('/messages') ? new Response('') : undefined;
+  for(let i=0;i<3;i++) await deliver(i);
+  assert.equal(jobs.length,3);
+  assert.equal(outbound.length,2);
+  assert.match(outbound[1].Body,/stopped early/);
+  assert.doesNotMatch(outbound[1].Body,/No matches/);
+  assert.equal((await researchStatus(store)).status,'failed');
+});
+
+test('research stops at its page budget, reports remaining work and leaves a newer selection intact',async t=>{
+  const {flags,sequence,send,deliver,outbound,store,jobs} = await researchFixture(t);
+  sequence.push({action:'search',research:'start',query:'archive'});
+  flags.list = params => {
+    const n = Number(params.get('pageToken') || 0);
+    return {messages:Array.from({length:5},(_,i)=>({id:'a'+(5*n+i)})),nextPageToken:String(n+1)};
+  };
+  await send('Do a thorough search of Primary for archive');
+  const saved = await store.get('office_inbox');
+  await store.put('office_inbox',{rows:[{id:'new-selection'}]},saved.revision);
+  for(let i=0;i<20;i++) await deliver(i);
+  assert.equal(jobs.length,20);
+  assert.equal((await researchStatus(store)).status,'limit');
+  assert.match(outbound[1].Body,/100 checked.*\n[\s\S]*limit/);
+  assert.equal((await store.get('office_inbox')).data.rows[0].id,'new-selection');
+});
+
+test('research separates a denied search from working Gmail list and open, and partial evidence from zero results',async t=>{
+  const {flags,post,sequence,send,deliver,outbound} = await researchFixture(t);
+  flags.gmailReadFailure = url => url.searchParams.has('q') ? {message:'insufficient authentication scopes'} : null;
+  const report = await (await post('desk','mail-probe')).json();
+  assert.equal(report.checks.gmailRead,'ready');
+  assert.equal(report.checks.primarySearch,'denied');
+  flags.gmailReadFailure = url => url.searchParams.get('format')==='full' ? {message:'private detail'} : null;
+  sequence.push({action:'search',research:'start',query:'vendor'});
+  await send('Thoroughly check my Gmail for vendor.');
+  await deliver(0);
+  assert.match(outbound[1].Body,/1 unavailable/);
+  assert.doesNotMatch(outbound[1].Body,/No matches|private detail/);
+  const events = (await (await post('desk','mail-diagnostics')).json()).events;
+  assert.ok(events.some(e=>e.stage==='bodies' && e.outcome==='denied'));
+});
+
+test('research rejects an invented answer and gives no model or SMS access to protected content',async t=>{
+  const {flags,sequence,send,deliver,outbound} = await researchFixture(t);
+  flags.list = ()=>({messages:[{id:'a1'},{id:'a2'}]});
+  flags.override = url => {
+    if (url.pathname.endsWith('/a1')) return Response.json({id:'a1',labelIds:['INBOX'],snippet:'Your verification code is 420123'});
+  };
+  flags.review = ()=>({action:'answer',answer:'The quote was $99991',support:['Personal note']});
+  sequence.push({action:'search',research:'start',query:'vendor',question:'How much was the vendor quote?'});
+  await send('Search thoroughly for that vendor quote.');
+  await deliver(0);
+  assert.match(outbound[1].Body,/1 protected/);
+  assert.doesNotMatch(JSON.stringify([outbound,flags.summaryInputs]),/420123|99991/);
 });
