@@ -242,7 +242,7 @@ test('only a signed owner call can access Realtime reminder and Gmail tools with
     if (url.pathname === '/v1/Services') return Response.json({services:[
       {sid:'IS'+'b'.repeat(32),unique_name:'default'}],meta:{key:'services'}});
     if (url.pathname?.endsWith('_consent')) return Response.json({data:seal(cfg,'consent',{enabled:false})});
-    if (/_reminders$|_texts$|_office_settings$|_mail_gmail$/.test(url.pathname)) return Response.json({}, {status:404});
+    if (/_reminders$|_future_calls$|_texts$|_office_settings$|_mail_gmail$/.test(url.pathname)) return Response.json({}, {status:404});
     return original(url,init);
   });
   const owner={From:cfg.owner,To:cfg.from,AccountSid:cfg.sid};

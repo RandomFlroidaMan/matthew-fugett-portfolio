@@ -11,7 +11,7 @@ const enrolled = (texts,config) => texts?.enabled && texts.owner === config.owne
 const bound = (texts,config,state) => enrolled(texts,config) && texts.at === state.enrollment && texts.service === state.service;
 const stale = (state,now) => !!state?.enabled && now - (state.checked || state.started) > 12 * minute;
 const issue = result => ['failed','overdue','unverified','stalled','unconfirmed','late'].includes(result);
-const names = { alarm:'Wake-up call', reminders:'Reminder calls', searches:'Gmail search', watches:'Gmail alerts',
+const names = { alarm:'Wake-up call', reminders:'Reminder calls', checkins:'Private check-ins', searches:'Gmail search', watches:'Gmail alerts',
   texts:'Text enrollment', replies:'SMS replies', routing:'Twilio inbound routing', gmail:'Gmail access',
   ai:'OpenAI access', worker:'Watchdog' };
 const format = checks => Object.entries(checks).map(([id,state]) => ({label:names[id],state,issue:issue(state)}));
@@ -60,8 +60,8 @@ async function wakeState(store,alarm,now) {
 // No provider content is retained. Check account connectivity less often than
 // the queue. A missing optional integration is not an outage.
 async function inspect(config,store,state,now) {
-  const [alarm,reminders,search,watches,texts,logs,grant] = await Promise.all(
-    ['morning','reminders','gmail_research','gmail_alerts','texts','mail_diagnostics','mail_gmail'].map(async name=>(await store.get(name)).data));
+  const [alarm,reminders,search,watches,texts,logs,grant,distant,checkins] = await Promise.all(
+    ['morning','reminders','gmail_research','gmail_alerts','texts','mail_diagnostics','mail_gmail','future_calls','owner_checkins'].map(async name=>(await store.get(name)).data));
   const active = watches?.items?.filter(i=>i.status==='watching' && i.expires>now) || [];
   const lastSms = logs?.events?.findLast(e=>e.stage==='sms' && now-e.at<30*minute);
   // A stalled research record can disappear when its TTL runs out.
@@ -69,10 +69,17 @@ async function inspect(config,store,state,now) {
   const research = ['running','sending'].includes(search?.status) ?
     {id:search.id,tick:search.tick,since:state?.research?.id===search.id && state?.research?.tick===search.tick ?
       state?.research?.since ?? now : now} : null;
+  const current=(checkins?.items || []).filter(i=>enrolled(texts,config) && i.at===texts.at && i.service===texts.service);
+  const missed=i=>i.last && !i.last.reply && i.last.due>now-60*minute &&
+    (i.last.sms==='late' || (now>i.last.due+(i.wait+2)*minute && i.last.call!=='accepted'));
   const checks = {
+    checkins:current.some(i=>i.next && i.next<now-2*minute) ? 'stalled' :
+      current.some(missed) ? 'unconfirmed' : current.some(i=>i.next || (i.last && i.last.due+(i.wait+2)*minute>now)) ? 'scheduled' : 'off',
     worker:state?.due && now-state.due>interval ? 'late' : 'ready',
     alarm:await probe(()=>wakeState(store,alarm,now)),
-    reminders:reminders?.items?.some(i=>i.due<now-2*minute && i.due>now-60*minute) ? 'overdue' :
+    reminders:distant?.items?.some(i=>i.checkpoint<i.due && i.checkpoint<now-15*minute && i.due>now) ? 'stalled' :
+      [reminders,distant].some(d=>d?.items?.some(i=>i.due<now-2*minute && i.due>now-60*minute)) ? 'overdue' :
+      distant?.items?.some(i=>i.due>=now) ? 'scheduled' :
       reminders?.items?.some(i=>i.due>=now) ? 'scheduled' : 'off',
     searches:research ? (now>search.expires || now-research.since>=10*minute ? 'stalled' : 'running') :
       search?.status==='failed' ? 'failed' : 'idle',

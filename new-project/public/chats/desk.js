@@ -1,3 +1,4 @@
+import { setupCheckins } from './checkins.js';
 import { setupHome } from './home.js';
 import { setupCommute } from './commute.js';
 import { setupProjects } from './projects.js';
@@ -155,6 +156,7 @@ async function history() {
   }
 }
 setupHome(api, task);
+const showCheckins=setupCheckins(api,task);
 setupProjects(api, task, history, () => transcript);
 const showCommute = setupCommute(api, task);
 const mail = setupMail(() => key, task);
@@ -172,6 +174,18 @@ $('login').onsubmit = task(async () => {
     await showResearch('mail-diagnostics');
   }
   await Promise.all([loadAlerts(), mail(), preview(), history(), location.hash === '#commute' && showCommute()]);
+  if(location.hash.startsWith('#appointment')) {
+    const params=new URLSearchParams(location.hash.split('?')[1]);
+    $('apptStart').value=params.get('event') || '';
+    $('apptCall').value=params.get('call') || '';
+    $('apptCity').value=params.get('city')==='Pensacola'?'Pensacola':'Tampa';
+    window.history.replaceState(null,'',location.pathname+'#appointment');
+    $('appointment').scrollIntoView();
+  }
+  if (location.hash==='#checkins') {
+    $('checkins').scrollIntoView();
+    await showCheckins();
+  }
   if (['#watchdog','#shared','#mediaHub'].includes(location.hash)) {
     const target=$(location.hash.slice(1));
     target.scrollIntoView();
@@ -360,4 +374,39 @@ $('copyReport').onclick = task(async () => {
     $('copyResult').append(area);
     area.select();
   }
+});
+
+$('saveAppt').onclick=task(async()=>{
+  const city=$('apptCity').value,event=$('apptStart').value,call=$('apptCall').value,calendar=$('apptCalendar').checked;
+  if(!call || !event || call>=event) {
+    $('apptResult').textContent='Enter the appointment and an earlier call time.';
+    return;
+  }
+  if(!confirm('One paid call to my number ending in '+state.suffix+' at '+call.replace('T',' ')+
+    ' for my appointment at '+event.replace('T',' ')+' ('+city+' time). '+(calendar?'Add a private Google Calendar event?':'Schedule the call only?'))) return;
+  $('apptResult').textContent='Checking the schedule…';
+  try {
+    const response=await api('appointment-add',{city,event,call,calendar,confirm:state.suffix});
+    $('apptResult').textContent=response.message;
+  } catch (e) {
+    $('apptResult').textContent='Couldn’t verify. Check pending calls and your calendar before retrying.';
+  }
+});
+
+$('exportAppt').onclick=task(async()=>{
+  const city=$('apptCity').value,event=$('apptStart').value,call=$('apptCall').value;
+  if(!call || !event || call>=event) {
+    $('apptResult').textContent='Enter the appointment and an earlier alert time.';
+    return;
+  }
+  const {file}=await api('appointment-file',{city,event,call});
+  const url=URL.createObjectURL(new Blob([file],{type:'text/calendar;charset=utf-8'}));
+  const link=document.createElement('a');
+  link.href=url;
+  link.download='Appointment.ics';
+  document.body.append(link);
+  link.click();
+  link.remove();
+  setTimeout(()=>URL.revokeObjectURL(url),60000);
+  $('apptResult').textContent='Open the file to import the event. This download does not change your call schedule.';
 });

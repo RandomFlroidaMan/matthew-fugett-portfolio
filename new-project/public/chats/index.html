@@ -113,7 +113,7 @@
     <section class="feature">
       <details id="watchdog">
         <summary>Watchdog <span id="watchBadge">Check status</span></summary>
-        <p>Check wake-up calls, reminders, texting and Gmail jobs every five minutes. Check Twilio routing, Gmail access and the OpenAI model list every 30 minutes.</p>
+        <p>Check wake-up calls, reminders, check-ins, texting and Gmail jobs every five minutes. Check Twilio routing, Gmail access and the OpenAI model list every 30 minutes.</p>
         <div id="watchState" class="status" role="status"></div>
         <div id="watchChecks"></div>
         <div class="row"><button id="probeWatch">Run one check</button><button id="refreshWatch">Refresh status</button></div>
@@ -467,6 +467,38 @@
       <button id="arm" class="primary">Schedule calls</button>
       <p>Say “I’m up” or press 1 to stop for the morning. Without confirmation, calls repeat every five minutes, up to six attempts.</p>
       <small>Wake-up and test calls stay out of chat history. Twilio and OpenAI charges apply. Calls can fail or arrive late. Keep a separate alarm.</small>
+    </section>
+    <section id="checkins">
+      <div class="row"><h2>Medication check-ins</h2><button id="refreshCheckins">Refresh</button></div>
+      <p>Get a private text first. Reply <strong>OK</strong> or <strong>Got it</strong> to stop the backup call. A reply acknowledges the reminder and never records a dose.</p>
+      <label for="checkinTime">Text me at</label>
+      <div class="row">
+        <input type="time" id="checkinTime">
+        <select id="checkinCity" aria-label="Time zone"><option value="Tampa">Tampa · Eastern</option><option value="Pensacola">Pensacola · Central</option></select>
+        <select id="checkinRepeat" aria-label="Repeat check-in"><option value="once">Once</option><option value="daily">Daily</option></select>
+      </div>
+      <label for="checkinDelay">If I haven’t replied, call once after</label>
+      <div class="row"><select id="checkinDelay"><option value="5">5 minutes</option><option value="10" selected>10 minutes</option><option value="15">15 minutes</option><option value="30">30 minutes</option></select>
+        <button id="addCheckin" class="primary">Schedule check-in</button></div>
+      <p id="checkinStatus" aria-live="polite">Refresh to see your schedule.</p>
+      <div id="checkinList" aria-live="polite"></div>
+      <small>Generic texts and unrecorded calls. Daily reminders skip a time that falls in a missing or repeated hour when clocks change. Delivery can be late or fail. Keep a backup. Check your own medication record if unsure. Never repeat a dose because of another alert.</small>
+    </section>
+    <section id="appointment">
+      <h2>Appointment &amp; reminder call</h2>
+      <p>Choose the call time separately from the appointment. Schedule up to five years ahead.</p>
+      <label for="apptStart">Appointment starts</label>
+      <input id="apptStart" type="datetime-local">
+      <label for="apptCall">Call me at</label>
+      <input id="apptCall" type="datetime-local">
+      <label for="apptCity">Both times use</label>
+      <select id="apptCity"><option value="Tampa">Tampa · Eastern</option><option value="Pensacola">Pensacola · Central</option></select>
+      <label class="choice"><input id="apptCalendar" type="checkbox" checked> Add a private “Appointment” to my primary Google Calendar</label>
+      <small>Uses your default meeting length. No guests. Canceling the reminder leaves the calendar event in place. Calls may reach voicemail.</small>
+      <button class="primary" id="saveAppt">Schedule appointment reminder</button>
+      <button id="exportAppt">Download for Apple Calendar</button>
+      <small>The download gives you an event and a calendar alert only. Skip it if Google already syncs to your iPhone. Schedule the phone call separately above.</small>
+      <p id="apptResult" role="status"></p>
     </section>
     <section id="reminderCalls">
       <div class="row"><h2>Reminder calls</h2><button id="listReminders">Show pending calls</button></div>

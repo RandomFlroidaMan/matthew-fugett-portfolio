@@ -1,3 +1,5 @@
+import { appointmentRequest, calendarFile } from '../lib/appointments.js';
+import { checkinPanel } from '../lib/checkins.js';
 import { watchPanel } from '../lib/watchdog.js';
 import { profilePanel } from '../lib/profile.js';
 import { diagnostics } from '../lib/mail-diagnostics.js';
@@ -75,6 +77,16 @@ export async function manage(body, config, store, queue, now = Date.now()) {
     case 'gmail-alert-add':
     case 'gmail-alert-cancel':
       return alertPanel(body,config,store,queue,now);
+    case 'appointment-file':
+      return {file:calendarFile(body,now,(await store.get('office_settings')).data?.minutes || 30)};
+    case 'appointment-add':
+      if (body.confirm!==config.owner.slice(-4) || typeof body.calendar!=='boolean') throw new RangeError('Review the appointment first.');
+      return {message:await appointmentRequest(body,config,store,{queue,clock:()=>now,received:now})};
+    case 'checkin-list':
+    case 'checkin-add':
+    case 'checkin-ack':
+    case 'checkin-remove':
+      return checkinPanel(body,config,store,queue,now);
     case 'reminder-list':
     case 'reminder-cancel':
       return reminderPanel(body, store, now);

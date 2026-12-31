@@ -167,7 +167,7 @@ export async function arm(queue, config, store, kind, starts, now = Date.now(), 
 }
 
 export async function deliver(config, store, job, now = Date.now(), queue) {
-  if (job?.kind === 'reminder') return deliverReminder(config, store, job, now);
+  if (job?.kind === 'reminder') return deliverReminder(config, store, job, now, queue);
   const { kind, id, start, attempt, proof } = job || {};
   if (!['test', 'morning'].includes(kind) || typeof proof !== 'string' ||
       !matches(proof, sign(config, kind, id, start, attempt))) return;

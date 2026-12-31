@@ -287,18 +287,44 @@ The private dashboard also lists and cancels individual pending reminders.
 
 A reminder calls the enrolled owner once. It may reach voicemail. Calls are
 unrecorded and use Twilio speech without the wake-up confirmation loop.
-Use a delay of one minute to six days or a clock time in Tampa (Eastern) or
-Pensacola (Central). Name the zone when traveling. Up to eight reminders can
-be pending. Use a short task up to 220 characters. Reminder requests can
-be saved as part of the original text or opted-in call history.
+Choose a time from one minute to five years ahead. Use Tampa (Eastern)
+or Pensacola (Central). Name the zone when traveling. Each queue holds up
+to 16 pending reminders, subject to storage limits. Keep tasks under 221
+characters. The original request may remain in text or enabled call history.
 
-The existing Vercel worker handles signed reminder jobs. No extra credentials
-or cron service are required. Pending tasks live in a separate encrypted
-Sync document with a seven-day TTL. Only an opaque ID, time and proof go
-into the queue. Claiming removes the task before dialing. Duplicate jobs,
-canceled jobs and arrivals more than two minutes late cannot dial. A queued
-receipt confirms scheduling only. Keep a backup for time-critical tasks.
+The existing Vercel worker handles signed jobs. Short reminders stay in
+encrypted Twilio Sync storage with a seven-day lifetime. Longer reminders
+use separate encrypted storage and signed queue checkpoints at most six
+days apart. Only IDs, times and proofs travel through the queue. The final
+worker claims the task before dialing. Duplicate jobs, canceled jobs and
+arrivals more than two minutes late cannot dial. Changing the access key,
+owner, Twilio number or account can invalidate outstanding jobs. Enable
+the watchdog to flag stalled checkpoints. Keep a separate backup.
 
+### Appointments
+
+In the dashboard, enter both dates and times. By text or owner call, try
+“Remind me on January 7, 2028 at 1 PM that I have an appointment on
+January 7 at 3:30 PM Eastern time.” The primary Google Calendar connection
+must allow event writes. AEGIS schedules the call first, then reads back a
+private event titled “Appointment” with your meeting length and no guests.
+A calendar error leaves a confirmed call in place. Check both results.
+Canceling a call leaves the event alone. Changing the event in a calendar
+does not adjust the call. If Google is visible in Apple Calendar you only
+need one event. Otherwise download the calendar file in the dashboard and
+open it to import an event with a display alert. Downloading a file alone
+does not schedule a call.
+
+### Private check-ins
+
+Use the dashboard or iPhone app to opt in with an enrolled phone. Choose
+one time or daily, with one call after 5, 10, 15 or 30 minutes without an
+acknowledgment. Reply OK or Got it by text, or refresh and use the check-in
+button before the backup starts. This never logs a dose. A call already
+in progress may still ring. Removing the check-in cancels future attempts.
+Opting out of SMS stops check-ins. Re-enrollment requires a new schedule.
+Six check-ins are supported. Daily reminders skip ambiguous or nonexistent
+local times at clock changes. Delivery is best effort. Keep a backup.
 
 ## Gmail alerts by phone
 

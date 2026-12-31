@@ -1,3 +1,4 @@
+import { appointmentRequest } from './appointments.js';
 import { alertRequest } from './mail-alerts.js';
 import { storage } from './private.js';
 import { reminderFields, reminderRequest } from './reminders.js';
@@ -61,6 +62,9 @@ export function handleOwnerTools(control, config, load = storage, queue) {
             result = await startWatch(input,config,load,queue,received);
           } else if (!['schedule','list','cancel'].includes(input.operation) || (input.operation !== 'list' && typeof input.note !== 'string')) {
             result = 'Please clarify the reminder. Nothing changed.';
+          } else if (input.operation==='schedule' && input.appointmentTime) {
+            result = await appointmentRequest({call:input.localTime,event:input.appointmentTime,city:input.city},
+              config,await load(config),{queue,received});
           } else {
             result = await reminderRequest(input,config,await load(config),{queue,received});
           }

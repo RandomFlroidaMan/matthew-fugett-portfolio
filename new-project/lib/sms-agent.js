@@ -3,6 +3,7 @@ import { startResearch, controlResearch } from './mail-research.js';
 import { trace, failureKind } from './mail-diagnostics.js';
 import { inspectPage, validateAddress } from './mail-inspection.js';
 import { plannedAlert } from './mail-alerts.js';
+import { plannedAppointment } from './appointments.js';
 import { reminderClock, smsReminder } from './reminders.js';
 import { planTurn, publicLookup, modelUsage } from './assistant.js';
 import { commuteText } from './commute.js';
@@ -405,6 +406,11 @@ export async function conversation(text, env) {
     }
     if (plan.action === 'reminder') {
       const reminder = smsReminder(plan,resumed || text);
+      if (reminder?.operation==='schedule' && reminder.appointmentTime) {
+        const appointment=plannedAppointment(reminder,resumed || text);
+        return appointment ? {action:'reminder',appointment} :
+          {reply:'What date, call time and appointment time should I use? Nothing changed.'};
+      }
       return reminder ? { action:'reminder', reminder } : { reply:'Please tell me the reminder and when to call. Nothing changed.' };
     }
     return { action:plan.action, turns, resumed };

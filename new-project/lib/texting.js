@@ -1,3 +1,5 @@
+import { directAppointment, appointmentRequest } from './appointments.js';
+import { checkinReply } from './checkins.js';
 import { directWake } from './alarm-text.js';
 import { saveSharedText } from './profile.js';
 import { controlResearch } from './mail-research.js';
@@ -123,11 +125,16 @@ export async function replyToText(fields, config, store, generate, defer) {
     return current?.enabled && current.at === data.at && current.service === data.service &&
       current.owner === config.owner;
   };
+  if (!media) {
+    const receipt=await checkinReply(fields.Body.trim(),store,config,data,received);
+    if (receipt) return await enrolled() ? receipt : undefined;
+  }
   const processText = () => modelUsage.run({}, async () => {
     let answer, dialog, route;
     const text = (fields.Body || '').trim().slice(0, 1600);
     const watch = !media && directAlert(text);
     const direct = !media && directReminder(text);
+    const appointment = !media && directAppointment(text,received);
     const forget = /^#?forget$/i.test(text);
     try {
       // Explicit controls retain their exact semantics. Everything conversational
@@ -146,7 +153,8 @@ export async function replyToText(fields, config, store, generate, defer) {
         } catch (error) {
           await trace(store,'planner',failureKind(error));
           // Keep deterministic operations available during a model outage.
-          if (directWake(text)) route = {action:'alarm'};
+          if (appointment) route = {action:'reminder'};
+          else if (directWake(text)) route = {action:'alarm'};
           else if (!watch && !direct && !officeIntent(text) && !/\b(?:wake|alarm|call me|stop mornings|remember)\b/i.test(text)) throw error;
         }
       }
@@ -157,7 +165,9 @@ export async function replyToText(fields, config, store, generate, defer) {
       const legacy = !route || action === 'other';
       const office = !media && (action === 'office' || action === 'status' || (legacy && officeIntent(text)));
       const recentAccount = !direct && legacy && !media && !office ? await recentMailAccount(text, store, data.at) : undefined;
-      if (watch || route?.watch) {
+      if (appointment || route?.appointment) {
+        answer = await appointmentRequest(appointment || route.appointment,config,store,{enrolled,received});
+      } else if (watch || route?.watch) {
         answer = await alertRequest(watch || route.watch,config,store,received);
       } else if (direct || route?.reminder) {
         answer = await reminderRequest(direct || route.reminder,config,store,{ enrolled, received });

@@ -157,3 +157,13 @@ test('monitoring detects lost connections and a stuck Gmail job before its recor
   assert.equal(await status('Gmail search'),'running');
   assert.deepEqual(sms,[]);
 });
+
+test('watchdog detects missed long-range checkpoints and stalled private check-ins without exposing details',async t=>{
+  const {panel,set,texts}=setup(t);
+  await set('texts',texts);
+  await set('owner_checkins',{items:[{at:texts.at,service:texts.service,next:base-3*minute,time:'06:41'}]});
+  await set('future_calls',{items:[{checkpoint:base-20*minute,due:base+86400000,note:'Hidden task'}]});
+  const {sample}=await panel('watch-check');
+  for (const label of ['Private check-ins','Reminder calls']) assert.equal(sample.find(c=>c.label===label).state,'stalled');
+  assert.doesNotMatch(JSON.stringify(sample),/Hidden task|06:41/);
+});

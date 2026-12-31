@@ -56,7 +56,7 @@ async function setup(t) {
         const input = JSON.parse(body.input);
         (flags.plans ||= []).push(input);
         const plan = { action:'other', checks:[], research:'none', mailLocator:false, senderEdit:'none', senderMode:'none', refineMail:false, continueMail:false, mailFiles:'none', question:'', query:'', number:0, address:false, publicQuery:'', reply:'',
-          watchSender:'', watchTopic:'', watchCase:'', unread:false, gmailView:'default', operation:'none', note:'', delayMinutes:0, localTime:'', city:'Tampa', tripMode:'plan', tripDate:'', tripArrival:'', resume:false, ...flags.plan?.(input) };
+          watchSender:'', watchTopic:'', watchCase:'', unread:false, gmailView:'default', operation:'none', note:'', delayMinutes:0, localTime:'', appointmentTime:'', city:'Tampa', tripMode:'plan', tripDate:'', tripArrival:'', resume:false, ...flags.plan?.(input) };
         return Response.json({ object:'response', status:'completed', model:body.model, output:[{ type:'message', role:'assistant',
           content:[{ type:'output_text', text:JSON.stringify(plan) }] }] });
       }
@@ -2502,4 +2502,78 @@ test('signed owner SMS handles a travel wake-up and an attempted snooze even if 
   assert(flags.jobs.every(({job})=>job.kind==='morning' && job.start===start));
   assert.deepEqual(flags.jobs.map(({delay})=>Number(delay)).sort((a,b)=>a-b),[19,24,29,34,39,44].map(m=>m*60));
   assert.equal((await store.get('reminders')).data,null);
+});
+
+test('January 7 signed SMS schedules the 1 PM call and verifies a private 3:30 PM Google event without duplicates',async t=>{
+  const {flags,store,begin,send,calls}=await smsFixture(t);
+  enableTestQueue(t);
+  flags.jobs=[];
+  flags.scope='https://www.googleapis.com/auth/calendar.events.owned https://www.googleapis.com/auth/contacts.readonly';
+  await (await begin('calendar-google')).done();
+  t.mock.method(Date,'now',()=>Date.parse('2026-12-31T16:30Z'));
+  flags.plan=()=>({action:'chat',reply:'No call scheduled.'});
+  let event;
+  flags.override=url=>{
+    if(url.pathname.endsWith('/events')) {
+      event=calls.at(-1).body;
+      return Response.json(event);
+    }
+    if(url.pathname.includes('/events/')) return event?Response.json(event):Response.json({},{status:404});
+  };
+  const request='Remind me on January 7 at 1 PM that I have an appointment on January 7 at 3:30 PM.';
+  assert.match(await send(request),/scheduled.*1:00 PM EST.*Verified.*3:30 PM EST/);
+  assert.equal(flags.jobs.length,1);
+  assert.equal(flags.jobs[0].job.due,Date.parse('2027-01-07T18:00:00Z'));
+  assert.ok(flags.jobs[0].job.checkpoint);
+  assert.equal(event.start.dateTime,'2027-01-07T20:30:00.000Z');
+  assert.equal(event.visibility,'private');
+  assert.equal(event.attendees,undefined);
+  assert.equal(event.summary,'Appointment');
+  assert.match(await send(request),/Already scheduled.*Verified/);
+  assert.equal(flags.jobs.length,1);
+  assert.equal(calls.filter(r=>r.method==='POST').length,1);
+  assert.equal((await store.get('future_calls')).data.items.length,1);
+});
+
+test('signed owner check-in reply stops a backup without sending the text to the planner',async t=>{
+  const {sendSms,fields,store,flags}=await smsFixture(t);
+  const c=privateSettings(env);
+  const now=Date.parse('2026-12-31T16:30Z');
+  const {checkinPanel,deliverCheckin}=await import('../lib/checkins.js');
+  const jobs=[];
+  const queue={send:async(_,job)=>jobs.push(job)};
+  await checkinPanel({action:'checkin-add',time:'12:00',city:'Tampa',daily:false,wait:10,confirm:'0102'},c,store,queue,now);
+  const due=jobs[0].due;
+  await deliverCheckin(c,async()=>store,jobs[0],due,queue);
+  t.mock.method(Date,'now',()=>due+1000);
+  assert.match(await(await sendSms(fields('Got it!'))).text(),/Check-in received/);
+  await deliverCheckin(c,async()=>store,jobs[1],due+600000,queue);
+  const {last}=(await store.get('owner_checkins')).data.items[0];
+  assert.equal(last.reply,due+1000);
+  assert.equal(last.call,undefined);
+  assert.equal(flags.plans,undefined);
+});
+
+test('a missing Google connection leaves the appointment call intact and reports the partial result',async t=>{
+  const {flags,store,send}=await smsFixture(t);
+  enableTestQueue(t);
+  flags.jobs=[];
+  t.mock.method(Date,'now',()=>Date.parse('2026-12-31T16:30Z'));
+  flags.plan=()=>({action:'other'});
+  const reply=await send('Call me on July 7, 2029 at 1 PM for my VA appointment at 3:30 PM Central time.');
+  assert.match(reply,/1:00 PM CDT.*couldn’t verify Google Calendar/);
+  assert.equal(flags.jobs.length,1);
+  assert.equal((await store.get('future_calls')).data.items[0].due,Date.parse('2029-07-07T18:00Z'));
+});
+
+test('appointment-first phrasing keeps both times and rejects a planner-invented time',async t=>{
+  const {flags,send}=await smsFixture(t);
+  enableTestQueue(t);
+  flags.jobs=[];
+  t.mock.method(Date,'now',()=>Date.parse('2026-12-31T16:30Z'));
+  flags.plan=()=>({action:'reminder',operation:'schedule',localTime:'2028-04-09T13:00',
+    appointmentTime:'2028-04-09T15:30',note:'VA appointment'});
+  assert.match(await send('My VA appointment is April 9 2028 at 3:30 PM. Call me at 1 PM that day.'),/1:00 PM EDT.*3:30 PM EDT/);
+  assert.match(await send('My VA appointment is April 9 2028 at 2:30 PM. Call me at 1 PM that day.'),/Nothing changed/);
+  assert.equal(flags.jobs.length,1);
 });

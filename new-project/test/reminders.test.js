@@ -89,7 +89,7 @@ test('Tampa and Pensacola clocks, limits, task ambiguity, dashboard and cancelle
   assert.match(await run(when),/5:00 PM EST/);
   assert.match(await run({...when,city:'Pensacola'}),/5:00 PM CST/);
   assert.equal(jobs[1].job.due-jobs[0].job.due,3600000);
-  assert.match(await run({...input,delayMinutes:10080}),/No call scheduled/);
+  assert.match(await run({...input,delayMinutes:3000000}),/No call scheduled/);
   assert.match(await run({...when,localTime:'2026-12-26T16:00'}),/No call scheduled/);
   assert.match(await run({operation:'cancel',note:'toothbrush'}),/Which/);
   const list=await manage({action:'reminder-list'},config,store,null,base);
@@ -115,4 +115,55 @@ test('reminder speech escapes markup and an uncertain Twilio response never trig
   assert.equal(smsReminder(input,'Read my email'),undefined);
   assert.equal(smsReminder(input,'Remind me to go to the dentist'),undefined);
   assert.equal(smsReminder(input,'Do not call me to get a toothbrush for Quinn'),undefined);
+});
+
+test('an appointment years away uses bounded signed checkpoints and one final call', async()=>{
+  const {store,queue,run,jobs,calls}=fixture();
+  const due=Date.parse('2030-07-03T17:00Z');
+  const request={...input,localTime:'2030-07-03T13:00',delayMinutes:0};
+  assert.match(await run(request),/2030.*1:00 PM EDT/);
+  assert.match(await run(request),/Already scheduled/);
+  assert.equal(jobs.length,1);
+  await deliver(config,store,{...jobs[0].job,checkpoint:1},base,queue);
+  assert.equal(jobs.length,1);
+  let clock=base;
+  for(let index=0;index<jobs.length;index++) {
+    const {job,opts}=jobs[index];
+    assert.ok(index<300);
+    assert.ok(opts.retentionSeconds<=604800 && opts.delaySeconds<=6*86400);
+    clock+=opts.delaySeconds*1000;
+    assert.equal(calls.length,0);
+    assert.equal(clock,job.checkpoint??due);
+    assert.doesNotMatch(JSON.stringify(job),/toothbrush|Quinn/);
+    await deliver(config,store,job,clock,queue);
+    await deliver(config,store,job,clock,queue);
+  }
+  assert.equal(clock,due);
+  assert.equal(calls.length,1);
+  assert.deepEqual((await store.get('future_calls')).data.items,[]);
+});
+
+test('long and short calls coexist and cancellation during a checkpoint stops remaining work',async()=>{
+  const {store,queue,run,jobs,calls}=fixture();
+  await run({...input,delayMinutes:10080});
+  await run({...input,note:'short reminder'});
+  const list=await manage({action:'reminder-list'},config,store,null,base);
+  assert.equal(list.items.length,2);
+  await deliver(config,store,jobs[1].job,jobs[1].job.due);
+  const checkpoint=jobs[0].job;
+  await deliver(config,store,checkpoint,checkpoint.checkpoint,queue);
+  assert.equal(jobs.length,3);
+  await manage({action:'reminder-cancel',id:checkpoint.id},config,store,null,checkpoint.checkpoint);
+  await deliver(config,store,jobs[2].job,checkpoint.due);
+  assert.equal(calls.length,1);
+});
+
+test('Apple Calendar export has a private 3:30 PM event and 1 PM display alert, with no calls or invitations',async()=>{
+  const {store,queue,jobs,calls}=fixture();
+  const {file}=await manage({action:'appointment-file',city:'Tampa',call:'2027-01-07T13:00',event:'2027-01-07T15:30'},config,store,queue,base);
+  assert.match(file,/DTSTART:20270107T203000Z\r\nDTEND:20270107T210000Z/);
+  assert.match(file,/TRIGGER:-PT150M/);
+  assert.match(file,/CLASS:PRIVATE/);
+  assert.doesNotMatch(file,/ATTENDEE|ORGANIZER/);
+  assert.deepEqual([...jobs,...calls],[]);
 });
