@@ -261,7 +261,20 @@ function showReminders({items}) {
     cancel.onclick = task(async () => {
       showReminders(await api('reminder-cancel',{id:item.id}));
     });
-    row.append(note,cancel);
+    row.append(note);
+    if (item.appointmentStart) {
+      const check=document.createElement('button');
+      check.textContent='Check Google Calendar';
+      const result=document.createElement('p');
+      result.setAttribute('role','status');
+      check.onclick=task(async()=>{
+        result.textContent='Checking Google Calendar…';
+        try { result.textContent=(await api('appointment-verify',{id:item.id})).message; }
+        catch { result.textContent='Couldn’t verify this appointment. Refresh your calls and try again.'; }
+      });
+      row.append(check,result);
+    }
+    row.append(cancel);
     panel.append(row);
   }
 }

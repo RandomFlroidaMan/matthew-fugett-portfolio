@@ -1,6 +1,6 @@
 import { createHmac } from 'node:crypto';
 import { officeConnection } from './mail.js';
-import { dueTime, reminderRequest } from './reminders.js';
+import { dueTime, reminderRequest, reminderPanel } from './reminders.js';
 
 const calendar='https://www.googleapis.com/calendar/v3/calendars/primary/events';
 const zones={Tampa:'America/New_York',Pensacola:'America/Chicago'};
@@ -53,10 +53,36 @@ export function plannedAppointment(plan,text) {
   return {city,call,event};
 }
 
+const eventId=(config,start)=>'ae'+createHmac('sha256',config.signing).update('appointment:'+start).digest('hex');
+
+// Re-read only the event for a pending owner reminder. This code never
+// creates a calendar event, moves an existing call, or accepts an arbitrary URL.
+export async function verifyAppointment(id,config,store,now) {
+  const {items}=await reminderPanel({action:'reminder-list'},store,now);
+  const start=items.find(item=>item.id===id)?.appointmentStart;
+  if (!Number.isSafeInteger(start)) throw new RangeError('Refresh and choose a pending appointment.');
+  const expected=eventId(config,start);
+  const failure={verified:false,message:'Google Calendar could not be verified. Check your connection and the event. The call is unchanged.'};
+  try {
+    const {access}=await officeConnection(config,store,'calendar-google');
+    const res=await fetch(calendar+'/'+expected,{cache:'no-store',redirect:'error',signal:AbortSignal.timeout(8500),
+      headers:{Authorization:'Bearer '+access}});
+    if ([404,410].includes(res.status)) return {verified:false,message:'Appointment missing from Google Calendar. The call is unchanged.'};
+    if (!res.ok) return failure;
+    const saved=await res.json();
+    if(saved.id!==expected) return failure;
+    if(saved.status==='cancelled' || Date.parse(saved.start?.dateTime)!==start) {
+      return {verified:false,message:'The Google event changed or was canceled. Review your call time separately.'};
+    }
+    const uid=typeof saved.iCalUID==='string' && saved.iCalUID.length<=255 ? saved.iCalUID : undefined;
+    return {verified:true,start,uid,message:'Google Calendar has the appointment at the scheduled time.'};
+  } catch { return failure; }
+}
+
 async function calendarEntry(config,store,start,city,enrolled) {
   const {access}=await officeConnection(config,store,'calendar-google');
   const length=(await store.get('office_settings')).data?.minutes || 30;
-  const id='ae'+createHmac('sha256',config.signing).update('appointment:'+start).digest('hex');
+  const id=eventId(config,start);
   const event={id,summary:'Appointment',visibility:'private',
     start:{dateTime:new Date(start).toISOString(),timeZone:zones[city]},
     end:{dateTime:new Date(start+length*minute).toISOString(),timeZone:zones[city]}};
@@ -85,7 +111,8 @@ export async function appointmentRequest(input,config,store,options={}) {
     return 'Nothing scheduled. Give a future call time before the appointment, within five years. Check the date, year and time zone.';
   }
   const result=await reminderRequest({operation:'schedule',city,delayMinutes:0,localTime:call,
-    note:'Appointment on '+display(start,city)},config,store,options);
+    note:'Appointment on '+display(start,city)},config,store,
+    {...options,appointmentStart:input.calendar===false ? undefined : start});
   if (!result || !/^(?:One reminder call scheduled|Already scheduled)/.test(result)) return result;
   if (input.calendar===false) return result+' No calendar change requested.';
   try {

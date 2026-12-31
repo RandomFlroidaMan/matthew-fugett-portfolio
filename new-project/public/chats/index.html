@@ -496,6 +496,12 @@
       <label class="choice"><input id="apptCalendar" type="checkbox" checked> Add a private “Appointment” to my primary Google Calendar</label>
       <small>Uses your default meeting length. No guests. Canceling the reminder leaves the calendar event in place. Calls may reach voicemail.</small>
       <button class="primary" id="saveAppt">Schedule appointment reminder</button>
+      <details>
+        <summary>Show the same appointment in Apple Calendar</summary>
+        <p>On iPhone, go to Settings → Apps → Calendar → Calendar Accounts. Choose the same Google account and turn on Calendars. If needed, use Add Account → Google.</p>
+        <p>Open Apple Calendar, tap Calendars and select your primary Google calendar. This also works for appointments made by text or call. Skip the download when sync is on to avoid a duplicate.</p>
+        <p>To check an appointment, use Show pending calls below, then Check Google Calendar. Check your phone separately to confirm sync.</p>
+      </details>
       <button id="exportAppt">Download for Apple Calendar</button>
       <small>The download gives you an event and a calendar alert only. Skip it if Google already syncs to your iPhone. Schedule the phone call separately above.</small>
       <p id="apptResult" role="status"></p>

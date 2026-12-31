@@ -17,3 +17,9 @@ AEGIS service as the dashboard. It is source code for Xcode, unsigned.
 Use a one-time test on your own number when you are awake. Set a check-in a few minutes ahead with a five-minute wait. Reply OK before the call, then refresh to verify acknowledgment. For a second test, leave it unanswered and verify one call. These use your live Twilio account and charges apply. No medication name is needed. No response is a reminder, never evidence of a missed dose.
 
 For appointments, connect Google Calendar in the dashboard. Pick the desired city and enter the appointment and earlier call in its local time. Verify the receipt and check the event and pending call separately. If Google Calendar already syncs to your phone, skip the calendar file. Keep an independent backup for time-critical reminders.
+
+## Google and Apple Calendar together
+
+On your iPhone, go to Settings → Apps → Calendar → Calendar Accounts. Add or select the same Google account you linked to AEGIS. Turn on Calendars. In the Apple Calendar app, tap Calendars and select your primary Google calendar. On iOS 17, use Settings → Calendar → Accounts. One Google event then appears in both apps without a separate iCloud copy. Skip the file import when sync is on.
+
+For newly scheduled appointments, refresh AEGIS while the call is still pending and select Check Google & Apple Calendar. AEGIS rereads Google first. If you consent to calendar access, EventKit compares the event identifier and time locally. iOS requires full calendar access to read events. No iPhone calendar records leave the device. Disabled sync, delayed updates or differing identifiers can prevent a match. If so, open Apple Calendar and check the event manually. Verification never writes events or reschedules the call.

@@ -2577,3 +2577,41 @@ test('appointment-first phrasing keeps both times and rejects a planner-invented
   assert.match(await send('My VA appointment is April 9 2028 at 2:30 PM. Call me at 1 PM that day.'),/Nothing changed/);
   assert.equal(flags.jobs.length,1);
 });
+
+test('confirmed Tampa SMS and calendar recheck use one call, one event and no edits on verification',async t=>{
+  const {flags,begin,send,calls,post}=await smsFixture(t);
+  enableTestQueue(t);
+  flags.jobs=[];
+  flags.scope='https://www.googleapis.com/auth/calendar.events.owned https://www.googleapis.com/auth/contacts.readonly';
+  await (await begin('calendar-google')).done();
+  t.mock.method(Date,'now',()=>Date.parse('2026-12-31T18:45Z'));
+  flags.plan=()=>({action:'chat',reply:'No call scheduled.'});
+  let event;
+  flags.override=url=>{
+    if(url.pathname.endsWith('/events')) {
+      event={...calls.at(-1).body,iCalUID:'testing@google.com',description:'unrelated-text'};
+      return Response.json(event);
+    }
+    if(url.pathname.includes('/events/')) return event?Response.json(event):Response.json({},{status:404});
+  };
+  const text='Remind me on January 7, 2027 at 1 PM that I have an appointment on January 7 at 3:30 PM Tampa time.';
+  assert.match(await send(text),/1:00 PM EST.*Verified.*3:30 PM EST/);
+  const {items}=await (await post('desk','reminder-list')).json();
+  const [{id,appointmentStart}]=items;
+  assert.equal(appointmentStart,Date.parse('2027-01-07T20:30Z'));
+  assert.equal(flags.jobs[0].job.due,Date.parse('2027-01-07T18:00Z'));
+  assert.equal((await post('desk','appointment-verify',id,'wrong')).status,401);
+  assert.equal((await post('desk','appointment-verify','other')).status,400);
+  const verify=async()=>(await post('desk','appointment-verify',id)).json();
+  const result=await verify();
+  assert.equal(result.verified,true);
+  assert.equal(result.uid,'testing@google.com');
+  assert.equal(result.start,appointmentStart);
+  assert.doesNotMatch(JSON.stringify(result),/unrelated-text/);
+  event.start.dateTime='2027-01-07T21:30Z';
+  assert.equal((await verify()).verified,false);
+  event=undefined;
+  assert.match((await verify()).message,/missing/);
+  assert.equal(flags.jobs.length,1);
+  assert.equal(calls.filter(r=>r.method==='POST').length,1);
+});

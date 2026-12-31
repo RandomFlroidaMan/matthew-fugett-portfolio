@@ -31,8 +31,16 @@ struct ReminderList: Decodable {
         let id: String
         let time: String
         let note: String
+        let appointmentStart: Int64?
     }
     let items: [Call]
+}
+
+struct CalendarCheck: Decodable {
+    let verified: Bool
+    let message: String
+    let start: Int64?
+    let uid: String?
 }
 
 struct Receipt: Decodable {

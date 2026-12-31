@@ -73,7 +73,7 @@ export async function reminderPanel(body, store, now) {
   }
   if (body.action==='reminder-cancel' && !await cancel(store,body.id)) throw new RangeError('This reminder is no longer pending.');
   const {items}=await allPending(store,now);
-  return {items:items.map(r=>({id:r.id,time:display(r),note:r.note}))};
+  return {items:items.map(r=>({id:r.id,time:display(r),note:r.note, ...(r.appointmentStart && {appointmentStart:r.appointmentStart})}))};
 }
 
 const checkpointProof = (config,id,due,at) => createHmac('sha256',config.signing)
@@ -106,7 +106,7 @@ async function advance(config,store,job,now,queue) {
 
 const unverified = 'I couldn’t verify that change. Ask me to list your reminder calls before retrying.';
 
-export async function reminderRequest(input, config, store, { queue, enrolled, clock = Date.now, received = clock() } = {}) {
+export async function reminderRequest(input, config, store, { queue, enrolled, clock = Date.now, received = clock(), appointmentStart } = {}) {
   const now = clock();
   const note = typeof input.note === 'string' ? input.note.replace(/\s+/g,' ').trim() : '';
   if (note.length > 220 || /[\p{Cc}\p{Cf}]/u.test(note)) return 'Please keep the reminder to 220 characters of plain text.';
@@ -134,6 +134,7 @@ export async function reminderRequest(input, config, store, { queue, enrolled, c
   const distant=due-now>hop;
   const {data,revision}=distant?long:short;
   const item = {id:(distant?'long-':'')+randomUUID(),due,note,city:input.city,
+    ...(Number.isSafeInteger(appointmentStart) && {appointmentStart}),
     ...(distant && {checkpoint:now+hop})};
   const key=storageKey(item.id);
   const next={items:[...pending(data,now),item]};

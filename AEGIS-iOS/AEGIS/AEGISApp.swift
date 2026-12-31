@@ -59,10 +59,17 @@ private struct Home: View {
                             VStack(alignment: .leading, spacing: 6) {
                                 Text(call.time).font(.headline)
                                 Text(call.note).font(.subheadline)
+                                if call.appointmentStart != nil {
+                                    Button("Check Google & Apple Calendar") {
+                                        Task { await desk.checkCalendar(call) }
+                                    }.buttonStyle(.bordered)
+                                }
                                 Button("Cancel call", role: .destructive) { cancel = call }.buttonStyle(.bordered)
                             }
                         }
-                    } header: { Text("Appointment & reminder calls") }
+                    } header: { Text("Appointment & reminder calls") } footer: {
+                        Text("Show your Google calendar in Apple Calendar for a single synced event. The optional check needs full calendar access on this iPhone. Matching stays on this device.")
+                    }
                     Button("Lock AEGIS") { desk.lock() }
                 } else {
                     Section {
@@ -146,6 +153,10 @@ private struct Editor: View {
                         DatePicker("Appointment", selection: $event)
                         DatePicker("Call me", selection: $time)
                         Toggle("Add to Google Calendar", isOn: $calendar)
+                        if calendar {
+                            Text("For Apple Calendar, enable Calendars for this Google account in iPhone Settings → Apps → Calendar → Calendar Accounts.")
+                                .font(.footnote).foregroundStyle(.secondary)
+                        }
                     }
                 } footer: {
                     Text(check ? "Choose your prescribed time. One generic text and at most one unrecorded call per check-in. Daily reminders skip missing or repeated hours when clocks change." : "Enter both times in the selected zone. The optional private event uses your default meeting length and has no guests.")

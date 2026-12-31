@@ -1,4 +1,4 @@
-import { appointmentRequest, calendarFile } from '../lib/appointments.js';
+import { appointmentRequest, calendarFile, verifyAppointment } from '../lib/appointments.js';
 import { checkinPanel } from '../lib/checkins.js';
 import { watchPanel } from '../lib/watchdog.js';
 import { profilePanel } from '../lib/profile.js';
@@ -77,6 +77,8 @@ export async function manage(body, config, store, queue, now = Date.now()) {
     case 'gmail-alert-add':
     case 'gmail-alert-cancel':
       return alertPanel(body,config,store,queue,now);
+    case 'appointment-verify':
+      return verifyAppointment(body.id,config,store,now);
     case 'appointment-file':
       return {file:calendarFile(body,now,(await store.get('office_settings')).data?.minutes || 30)};
     case 'appointment-add':
